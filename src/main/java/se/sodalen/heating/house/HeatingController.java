@@ -945,4 +945,38 @@ public class HeatingController {
 
         return new Conditions(inputs.outdoor, inputs.wind, inputs.windBearing, sunlightNow(inputs), inputs.hour);
     }                   // vädret nu som modellen vill ha det, med sunlightNow och klockan; null utan utegivare
+
+    // --- Steg 17: inre loopen och ventilkommandot ---------------------------------------------------
+
+    void shadowValveMap(ControlInputs inputs, String mode, double flowSetpoint, double dt, ControlOutput out) {
+
+    }                   // lär ventilkartan varje cykel (LEARN_VALVE_MAP: no_data när något saknas), frågar den bara i heating och poängsätter när ventilen stått still och tilloppet ligger inom 0,5 K av börvärdet
+
+    void feedForward(ControlInputs inputs, double flowSetpoint) {
+
+    }                   // flyttar integralen med ändringen i vad ventilkartan säger, högst valveFeedforwardStep per cykel; inget utan svar, och nästa svar börjar om i stället för att kliva över luckan
+
+    String innerMode(ControlInputs inputs, String mode, String emergency) {
+        return null;
+    }                   // läget den inre slingan kör i: sig självt, utom nödkörning med fast tillopp som blir heating, eller hold/failsafe utan tilloppsgivare
+
+    Inner innerLoop(ControlInputs inputs, String mode, double flowSetpoint, double controlDt) {
+        return innerLoop(inputs, mode, flowSetpoint, controlDt, null);
+    }                   // Pythons cap=None
+
+    Inner innerLoop(ControlInputs inputs, String mode, double flowSetpoint, double controlDt, Double cap) {
+        return null;
+    }                   // ventilläget den här cykeln: stoppade lägen 0, failsafe, emergency och hold fasta, annars PID med återstarten (resumePosition, väntan på vattnet) och framkopplingen; cap är det mesta ventilen får öppna
+
+    double valveGain(ControlInputs inputs) {
+        return 0;
+    }                   // K tillopp per % slag där ventilen står: kartan när den kan (valveMapGain), annars state.processGain
+
+    double resumePosition(ControlInputs inputs, double flowSetpoint) {
+        return 0;
+    }                   // var slingan startar utan integral att lita på: rapporterat läge i drift, annars kartan, annars förstärkningen (högst resumePositionMax), annars rapporterat läge, annars 0
+
+    Double command(double target, Double reported, double dt, ControlOutput out) {
+        return null;
+    }                   // läget att skicka, eller null för att lämna ventilen: dödband mot senaste kommandot, ändlägena exakt, en ventil på drift sänds om efter positionDriftSeconds
 }

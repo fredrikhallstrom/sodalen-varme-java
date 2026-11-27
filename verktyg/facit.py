@@ -3383,6 +3383,495 @@ def rollout(core, rng) -> None:
     show("learning_hold.csv", counts)
 
 
+def inner_loop_and_command(core, rng) -> None:
+    """Steg 17, inre loopen och ventilkommandot: _shadow_valve_map, _feed_forward, _inner_mode,
+    _inner_loop, _valve_gain, _resume_position och _command."""
+    m, c = core.model, core.controller
+    ValveMap = core.valvemap.ValveMap
+    step = "17-inre-loopen-ventilkommandot"
+    MODES = [c.MODE_OFF, c.MODE_SUMMER, c.MODE_WARM, c.MODE_HEATING, c.MODE_HOLD, c.MODE_FAILSAFE,
+             c.MODE_COAST, c.MODE_EMERGENCY]
+
+    def branch(counts, key):
+        counts[key] = counts.get(key, 0) + 1
+
+    def show(name, counts):
+        print(f"{step}/{name}: " + ", ".join(f"{key} {count}" for key, count in sorted(counts.items())))
+
+    # --- kartorna: test_valvemap.py:s hjälpare, med varje hold sparad som steg 4:s segment
+    def hold(segments, position, flow, ret=25.0, boiler=75.0, seconds=900.0, step=30.0):
+        segments.append((position, flow, ret, boiler, step, int(seconds / step)))
+
+    def linear(share_per_percent=0.01, bands=range(10, 55, 5), seconds=3600.0):
+        segments = []
+        for position in bands:
+            share = share_per_percent * position
+            hold(segments, float(position), 25.0 + share * 50.0, seconds=seconds)
+        return segments
+
+    def table(pairs):
+        segments = []
+        for position, share in pairs:
+            hold(segments, float(position), 25.0 + share * 50.0, seconds=3600.0)
+        return segments
+
+    def measured():
+        segments = []
+        for position, share, seconds in ((0, 0.004, 7200), (5, 0.007, 2400), (10, 0.016, 3600),
+                                         (15, 0.032, 3600), (20, 0.062, 3600), (25, 0.089, 600),
+                                         (30, 0.138, 600), (35, 0.188, 900)):
+            hold(segments, float(position), 25.0 + share * 50.0, seconds=seconds + 300.0)
+        return segments
+
+    recipes = {  # namn -> (segment, fill_prior)
+        "linjar": (linear(), False),
+        "dagens": (table(((0, 0.004), (5, 0.022), (10, 0.029), (15, 0.037), (20, 0.057), (25, 0.088),
+                          (30, 0.144), (35, 0.204), (40, 0.296), (45, 0.347), (50, 0.413))), False),
+        "matt": (measured(), False),
+        "femtonde": (table(((0, 0.004), (5, 0.035), (10, 0.037), (15, 0.043), (20, 0.063), (25, 0.087),
+                            (30, 0.144), (35, 0.204), (40, 0.296), (45, 0.347), (50, 0.413))), False),
+        "hog": (linear(bands=range(60, 85, 5)), False),
+        "brant": (linear(0.001, bands=range(0, 55, 5)), False),
+        "prior": ([], True),
+        "tom": ([], False),
+        "mattprior": (measured(), True),
+    }
+    names = list(recipes)
+
+    def fresh(name):
+        """En ny karta ur receptet, så att ingen rad ser spår av en annan."""
+        segments, filled = recipes[name]
+        valve = ValveMap()
+        for position, flow, ret, boiler, dt, count in segments:
+            for _ in range(count):
+                valve.observe(position, flow, ret, boiler, dt)
+        if filled:
+            valve.fill_prior()
+        return valve
+
+    rows = []
+    for name in names:
+        segments, filled = recipes[name]
+        valve = fresh(name)
+        rows.append([name, valve.horizon_seconds, valve.settle_seconds, valve.min_lift, valve.min_band_seconds,
+                     _segments(segments), _bool(filled)])
+        known = valve.known()
+        print(f"{step}/{name}: settled {valve.settled()}, known {[(p, round(s, 4)) for p, s in known]}, "
+              f"position_for(38.6, 23.3, 85.3) {valve.position_for(38.6, 23.3, 85.3)!r}")
+    write(step, "valve_maps.csv",
+          ["name", "horizon_seconds", "settle_seconds", "min_lift", "min_band_seconds", "segments", "filled"], rows)
+
+    def loop(name, **tuning_kw):
+        return c.HeatingController(m.Tuning(**tuning_kw), m.LearnedState(), valve_map=fresh(name))
+
+    def maybe(value, chance=0.1):
+        return None if rng.random() < chance else value
+
+    answering = ["linjar", "dagens", "femtonde", "prior", "mattprior"]
+
+    def a_valve():
+        """Oftast en karta som kan svara mitt i, ibland en som inte kan."""
+        return rng.choice(answering) if rng.random() < 0.6 else rng.choice(names)
+
+    def ret_boiler():
+        ret = round(rng.uniform(20.0, 40.0), rng.choice([1, 2, 6]))
+        boiler = round(ret + rng.choice([rng.uniform(15.0, 60.0), rng.uniform(0.0, 20.0), 15.0, 50.0]),
+                       rng.choice([1, 2, 6]))
+        return ret, boiler
+
+    def setpoint_for(ret, boiler):
+        """Oftast ett börvärde kartan kan svara på, ibland utanför."""
+        if rng.random() < 0.7:
+            return round(ret + rng.uniform(0.0, 0.5) * (boiler - ret), rng.choice([1, 2, 6]))
+        return round(rng.uniform(20.0, 70.0), 1)
+
+    # --- 2. _shadow_valve_map
+    rows, counts = [], {}
+    for _ in range(400):
+        name = a_valve()
+        mode = c.MODE_HEATING if rng.random() < 0.6 else rng.choice([x for x in MODES if x != c.MODE_HEATING])
+        ret, boiler = (25.0, 75.0) if rng.random() < 0.5 else ret_boiler()
+        sp = rng.randint(110, 200) / 4.0  # kvartar: |tillopp - börvärde| blir exakt 0,5 när det ska
+        flow = sp + rng.choice([0.0, 0.3, -0.3, 0.5, -0.5, 0.6, -0.6, 2.0, -2.0, 0.25, rng.uniform(-10.0, 10.0)])
+        position = rng.choice([0.0, 10.0, 25.0, 50.0, 2.5 * rng.randint(0, 40), round(rng.uniform(-5.0, 105.0), 2)])
+        position, flow, ret, boiler = maybe(position), maybe(flow), maybe(ret), maybe(boiler)
+        dt = rng.choice([30.0, 30.0, 30.0, 0.0, -5.0, 600.0, round(rng.uniform(1.0, 120.0), 3)])
+        cycles = rng.choice([1, 5, 9, 10, 11, 12, 30, 60, rng.randint(1, 60)])
+        made = loop(name)
+        for _ in range(cycles):
+            out = m.ControlOutput()
+            made._out = out
+            made._shadow_valve_map(m.ControlInputs(dt=dt, position=position, flow=flow, ret=ret, boiler=boiler),
+                                   mode, sp, dt, out)
+        valve = made.valve_map
+        learning, why, value = out.learning[c.LEARN_VALVE_MAP]
+        branch(counts, "no_data" if why else "data")
+        if mode != c.MODE_HEATING:
+            branch(counts, "not_heating")
+        else:
+            branch(counts, "predicted_" + ("none" if out.valve_map_position is None else "number"))
+            if not valve.settled():
+                branch(counts, "heating_not_settled")
+            elif flow is None:
+                branch(counts, "heating_no_flow")
+            elif abs(flow - sp) > 0.5:
+                branch(counts, "heating_off_setpoint")
+            else:
+                branch(counts, "scored" + ("_at_0.5" if abs(flow - sp) == 0.5 else ""))
+                if out.valve_map_position is not None and position is not None and dt > 0.0:
+                    branch(counts, "scored_counted")
+        rows.append([name, mode, sp, position, flow, ret, boiler, dt, cycles, _bool(learning), why,
+                     _num(out.valve_map_position), _bool(valve.settled()), _num(valve.shadow_error),
+                     _num(valve.shadow_seconds), _list(valve.share), _list(valve.weight)])
+    show("shadow_valve_map", counts)
+    write(step, "shadow_valve_map.csv",
+          ["valve", "mode", "flow_setpoint", "position", "flow", "ret", "boiler", "dt", "cycles", "learning", "why",
+           "valve_map_position", "settled", "shadow_error", "shadow_seconds", "share", "weight"], rows)
+
+    # --- 3. _feed_forward
+    rows, counts = [], {}
+    for _ in range(300):
+        name = a_valve()
+        gain = rng.choice([1.0, 1.0, 0.0, 0.5, 2.0, -1.0, round(rng.uniform(0.0, 3.0), 3)])
+        limit = rng.choice([5.0, 5.0, 0.0, 1.0, 20.0, round(rng.uniform(0.0, 10.0), 3)])
+        ret, boiler = ret_boiler()
+        ret, boiler = maybe(ret), maybe(boiler)
+        sp = setpoint_for(ret if ret is not None else 30.0, boiler if boiler is not None else 75.0)
+        made = loop(name, valve_feedforward_gain=gain, valve_feedforward_step=limit)
+        mapped = made.valve_map.position_for(sp, ret, boiler)
+        state = made.state
+        integral = round(rng.uniform(-20.0, 100.0), rng.choice([1, 2, 6]))
+        if rng.random() < 0.2:
+            last = None
+        elif mapped is not None:
+            # hopp under, på och över steget, åt båda hållen
+            jump = rng.choice([0.0, 0.5, 1.0, 1.0, 2.0, rng.uniform(0.0, 4.0)]) * max(limit, 1.0) / max(abs(gain), 0.5)
+            last = mapped + rng.choice([-1.0, 1.0]) * jump
+        else:
+            last = round(rng.uniform(0.0, 60.0), 2)
+        state.integral, state.last_feedforward = integral, last
+        made._feed_forward(m.ControlInputs(dt=30.0, ret=ret, boiler=boiler), sp)
+        if gain <= 0.0:
+            branch(counts, "gain_off")
+        elif mapped is None:
+            branch(counts, "no_answer")
+        elif last is None:
+            branch(counts, "first_answer")
+        else:
+            moved = gain * (mapped - last)
+            branch(counts, "clamped_up" if moved > limit else "clamped_down" if moved < -limit else "within")
+        rows.append([name, gain, limit, integral, _num(last), sp, _num(ret), _num(boiler), state.integral,
+                     _num(state.last_feedforward)])
+    show("feed_forward", counts)
+    write(step, "feed_forward.csv",
+          ["valve", "valve_feedforward_gain", "valve_feedforward_step", "integral_before", "last_feedforward_before",
+           "flow_setpoint", "ret", "boiler", "integral_after", "last_feedforward_after"], rows)
+
+    # --- 4. _inner_mode
+    rows, counts = [], {}
+    cases = [(mode, emergency, flow, offset) for mode in MODES
+             for emergency in (m.EMERGENCY_OFF, m.EMERGENCY_VALVE, m.EMERGENCY_FLOW)
+             for flow in (None, 45.0) for offset in (-30.0, 0.0, 30.0)]
+    cases += [(rng.choice(MODES + [c.MODE_EMERGENCY] * 12), rng.choice([m.EMERGENCY_OFF, m.EMERGENCY_VALVE,
+               m.EMERGENCY_FLOW, "annat"]), maybe(round(rng.uniform(20.0, 70.0), 2), 0.6),
+               rng.choice([-30.0, 0.0, 30.0, None])) for _ in range(60)]
+    for mode, emergency, flow, offset in cases:
+        limit = rng.choice([600.0, 600.0, 0.0, round(rng.uniform(30.0, 1800.0), 1)])
+        if offset == -30.0 and limit < 30.0:
+            limit = 600.0  # under gränsen ska gå att vara
+        without = limit + offset if offset is not None else rng.choice([0.0, limit, round(rng.uniform(0.0, 2000.0), 1)])
+        without = max(0.0, without)
+        made = c.HeatingController(m.Tuning(failsafe_after_seconds=limit), m.LearnedState())
+        made.state.seconds_without_flow = without
+        result = made._inner_mode(m.ControlInputs(dt=30.0, flow=flow), mode, emergency)
+        if mode != c.MODE_EMERGENCY or emergency == m.EMERGENCY_VALVE:
+            branch(counts, "itself")
+        else:
+            branch(counts, result + ("_at_limit" if flow is None and without == limit else ""))
+        rows.append([mode, emergency, _num(flow), without, limit, result])
+    show("inner_mode", counts)
+    write(step, "inner_mode.csv",
+          ["mode", "emergency", "flow", "seconds_without_flow", "failsafe_after_seconds", "result"], rows)
+
+    # --- 5. _valve_gain
+    rows, counts = [], {}
+    for _ in range(300):
+        name = a_valve()
+        enabled = rng.random() < 0.8
+        gain = rng.choice([0.4, 0.4, 0.05, 0.0, round(rng.uniform(0.01, 2.0), 4)])
+        ret, boiler = ret_boiler()
+        ret, boiler = maybe(ret), maybe(boiler)
+        held = maybe(rng.choice([25.0, 2.5 * rng.randint(0, 40), round(rng.uniform(-5.0, 105.0), 2)]), 0.4)
+        position = maybe(rng.choice([0.0, 25.0, 2.5 * rng.randint(0, 40), round(rng.uniform(-5.0, 105.0), 2)]), 0.3)
+        made = c.HeatingController(m.Tuning(valve_map_gain=enabled), m.LearnedState(), valve_map=fresh(name))
+        made.state.process_gain, made.state.position = gain, held
+        result = made._valve_gain(m.ControlInputs(dt=30.0, ret=ret, boiler=boiler, position=position))
+        if not enabled:
+            branch(counts, "map_gain_off")
+        elif boiler is None or ret is None:
+            branch(counts, "no_boiler_or_return")
+        else:
+            at = held if held is not None else position
+            mapped = made.valve_map.gain_at(at, boiler - ret)
+            if mapped is not None:
+                branch(counts, "map")
+            elif at is None:
+                branch(counts, "no_map_no_position")
+            elif boiler - ret < 15.0:
+                branch(counts, "no_map_low_lift")
+            else:
+                branch(counts, "no_map_unknown_band")
+        rows.append([name, _bool(enabled), gain, _num(held), _num(position), _num(boiler), _num(ret), result])
+    show("valve_gain", counts)
+    write(step, "valve_gain.csv",
+          ["valve", "valve_map_gain", "process_gain", "state_position", "position", "boiler", "ret", "result"], rows)
+
+    # --- 6. _resume_position
+    rows, counts = [], {}
+    for _ in range(300):
+        name = rng.choice(names + ["tom", "hog", "linjar"])
+        reseed = rng.random() < 0.7
+        gain = rng.choice([0.4, 0.4, 0.05, 0.0, -0.1, 0.06, round(rng.uniform(0.01, 2.0), 4)])
+        top = rng.choice([50.0, 50.0, 0.0, 100.0, round(rng.uniform(0.0, 100.0), 1)])
+        ret, boiler = ret_boiler()
+        ret, boiler = maybe(ret, 0.2), maybe(boiler, 0.3)
+        sp = setpoint_for(ret if ret is not None else 30.0, boiler if boiler is not None else 75.0)
+        if rng.random() < 0.15 and ret is not None:
+            sp = round(ret - rng.uniform(0.0, 5.0), 2)  # under returen: klampas mot 0
+        position = maybe(rng.choice([0.0, 30.0, 2.5 * rng.randint(0, 40), round(rng.uniform(-10.0, 110.0), 2)]), 0.3)
+        made = c.HeatingController(m.Tuning(resume_position_max=top), m.LearnedState(), valve_map=fresh(name))
+        made.state.needs_reseed, made.state.process_gain = reseed, gain
+        result = made._resume_position(m.ControlInputs(dt=30.0, ret=ret, boiler=boiler, position=position), sp)
+        if position is not None and not reseed:
+            branch(counts, "reported")
+        elif made.valve_map.position_for(sp, ret, boiler) is not None:
+            branch(counts, "map")
+        elif ret is not None and gain > 0.05:
+            raw = (sp - ret) / gain
+            branch(counts, "gain_" + ("zero" if raw <= 0.0 else "max" if raw >= top else "within"))
+        elif position is not None:
+            branch(counts, "reported_after_reseed")
+        else:
+            branch(counts, "zero")
+        rows.append([name, _bool(reseed), gain, top, _num(position), sp, _num(ret), _num(boiler), result])
+    show("resume_position", counts)
+    write(step, "resume_position.csv",
+          ["valve", "needs_reseed", "process_gain", "resume_position_max", "position", "flow_setpoint", "ret",
+           "boiler", "result"], rows)
+
+    # --- 7. _command
+    halves = [0.5, 1.5, 2.5, 3.5, 22.5, 23.5, 24.5, 49.5, 50.5, 98.5, 99.5, 100.5, -0.5]
+    rows, counts = [], {}
+    for _ in range(600):
+        least = rng.choice([1.5, 1.5, 1.0, 2.0, 0.0, round(rng.uniform(0.5, 5.0), 2)])
+        drift = rng.choice([5.0, 5.0, 0.0, 2.0, round(rng.uniform(1.0, 10.0), 2)])
+        seconds = rng.choice([300.0, 300.0, 0.0, 60.0, round(rng.uniform(30.0, 900.0), 1)])
+        before = None if rng.random() < 0.1 else rng.choice([0.0, 100.0, 1.0, 99.0, 99.3, 0.6, float(rng.randint(0, 100)),
+                                                             float(rng.randint(0, 100)), round(rng.uniform(0.0, 100.0), 2)])
+        kind = rng.random()
+        if kind < 0.4:
+            target = rng.choice(halves + [rng.randint(-2, 101) + 0.5])
+        elif kind < 0.7 and before is not None:
+            target = before + rng.choice([-1.0, 1.0]) * rng.choice([0.0, 0.4, 1.0, least, least + 0.5, 2.0, 3.0,
+                                                                    rng.uniform(0.0, 5.0)])
+        else:
+            target = rng.choice([0.3, 99.7, 0.0, 100.0, -10.0, 120.0, -0.4, 100.4, 0.5, 99.5,
+                                 round(rng.uniform(-5.0, 105.0), 3)])
+        dt = rng.choice([30.0, 30.0, 0.0, round(rng.uniform(1.0, 120.0), 2)])
+        adrift = rng.choice([0.0, 0.0, seconds - dt, seconds - dt - 1.0, seconds, round(rng.uniform(0.0, seconds), 1)])
+        adrift = max(0.0, adrift)
+        if rng.random() < 0.2:
+            reported = None
+        else:
+            base = before if before is not None else round(rng.uniform(0.0, 100.0), 1)
+            reported = base + rng.choice([-1.0, 1.0]) * rng.choice([0.0, 1.0, drift, drift - 0.5, drift + 0.5,
+                                                                    round(rng.uniform(0.0, 30.0), 2)])
+        made = c.HeatingController(m.Tuning(min_position_step=least, position_drift_limit=drift,
+                                            position_drift_seconds=seconds), m.LearnedState())
+        state = made.state
+        state.position, state.seconds_adrift = before, adrift
+        out = m.ControlOutput()
+        result = made._command(target, reported, dt, out)
+        clamped = min(100.0, max(0.0, target))
+        if clamped % 1.0 == 0.5:
+            # Pythons round tar halvan till jämnt: ner när heltalsdelen är jämn, upp när den är udda
+            branch(counts, "half_" + ("down" if math.floor(clamped) % 2 == 0 else "up"))
+        if before is None:
+            branch(counts, "first")
+        else:
+            wanted = float(round(clamped))
+            branch(counts, "reported_" + ("none" if reported is None
+                                          else "agrees" if abs(reported - before) < drift else "adrift"))
+            moved_step = abs(wanted - before) >= least
+            moved_end = (wanted <= 0.0 or wanted >= 100.0) and wanted != before
+            if "valve_adrift" in out.flags:
+                branch(counts, "flag_adrift" + ("_now" if adrift < seconds else ""))
+            if moved_step:
+                branch(counts, "moved_step" + ("_exact" if abs(wanted - before) == least else ""))
+            elif moved_end:
+                branch(counts, "moved_end")
+            elif "valve_adrift" in out.flags:
+                branch(counts, "sent_adrift")
+            else:
+                branch(counts, "kept")
+        rows.append([least, drift, seconds, _num(before), adrift, target, _num(reported), dt, _num(result),
+                     _num(state.position), state.seconds_adrift, "|".join(out.flags)])
+    show("command", counts)
+    write(step, "command.csv",
+          ["min_position_step", "position_drift_limit", "position_drift_seconds", "position_before", "adrift_before",
+           "target", "reported", "dt", "result", "position_after", "adrift_after", "flags"], rows)
+
+    # --- 8. _inner_loop, ett anrop
+    def loop_tuning():
+        return dict(
+            pid_kp=rng.choice([3.5, 3.5, 3.5, round(rng.uniform(0.5, 8.0), 2)]),
+            pid_ti=rng.choice([150.0, 150.0, 0.0, round(rng.uniform(30.0, 600.0), 1)]),
+            pid_td=rng.choice([20.0, 20.0, 0.0, round(rng.uniform(0.0, 60.0), 1)]),
+            pid_deadband=rng.choice([0.2, 0.2, 0.0, 0.5]),
+            failsafe_position=rng.choice([100.0, 100.0, 40.0, round(rng.uniform(0.0, 100.0), 1)]),
+            emergency_position=rng.choice([50.0, 50.0, -10.0, 120.0, round(rng.uniform(0.0, 100.0), 1)]),
+            reseed_after_seconds=rng.choice([300.0, 300.0, 0.0, 60.0]),
+            resume_hold_seconds=rng.choice([180.0, 180.0, 0.0, 60.0, 600.0]),
+            resume_position_max=rng.choice([50.0, 50.0, 30.0, 100.0]),
+            valve_feedforward_gain=rng.choice([1.0, 1.0, 0.0, 0.5]),
+            valve_feedforward_step=rng.choice([5.0, 5.0, 1.0, 20.0]),
+            gain_reference=rng.choice([0.4, 0.4, round(rng.uniform(0.1, 1.0), 3)]),
+            gain_scale_min=rng.choice([0.4, 0.4, 0.1, 1.0]),
+            gain_scale_max=rng.choice([2.5, 2.5, 1.0, 5.0]),
+            valve_map_gain=rng.random() < 0.7,
+            kp_rise_seconds=rng.choice([900.0, 900.0, 0.0, 300.0]),
+        )
+
+    rows, counts = [], {}
+    for _ in range(700):
+        name = a_valve()
+        tuning_kw = loop_tuning()
+        mode = c.MODE_HEATING if rng.random() < 0.6 else rng.choice([x for x in MODES if x != c.MODE_HEATING]
+                                                                    + [c.MODE_HOLD] * 3)
+        ret, boiler = ret_boiler()
+        sp = setpoint_for(ret, boiler)
+        flow = round(sp + rng.choice([0.0, -0.5, 0.5, -3.0, 3.0, rng.uniform(-15.0, 10.0)]), rng.choice([1, 2, 6]))
+        ret, boiler = maybe(ret), maybe(boiler)
+        if mode != c.MODE_HEATING:
+            flow = maybe(flow, 0.3)
+        position = maybe(rng.choice([0.0, 2.5 * rng.randint(0, 40), round(rng.uniform(-5.0, 105.0), 2)]), 0.2)
+        reseed = rng.random() < 0.35
+        held = maybe(rng.choice([float(rng.randint(0, 100)), 20.0]), 0.2)
+        integral = round(rng.uniform(-10.0, 100.0), rng.choice([1, 2, 6]))
+        last_flow = maybe(round(flow + rng.uniform(-2.0, 2.0), 2) if flow is not None else 40.0, 0.25)
+        resume = maybe(round(rng.uniform(0.0, 60.0), 2), 0.4)
+        resume_left = rng.choice([0.0, 0.0, 30.0, 60.0, 150.0, round(rng.uniform(0.0, 300.0), 1)])
+        last_ff = maybe(round(rng.uniform(0.0, 60.0), 2), 0.4)
+        last_kp = maybe(round(rng.uniform(0.5, 10.0), 3), 0.3)
+        gain = rng.choice([0.4, 0.4, 0.05, round(rng.uniform(0.02, 2.0), 4)])
+        without = rng.choice([0.0, 30.0, 300.0, 299.0, round(rng.uniform(0.0, 900.0), 1)])
+        control_dt = rng.choice([30.0, 30.0, 0.0, 120.0, round(rng.uniform(1.0, 300.0), 2)])
+        cap = rng.choice([None, None, None, 0.0, 15.0, 30.0, -5.0, 120.0, round(rng.uniform(0.0, 100.0), 1)])
+        made = c.HeatingController(m.Tuning(**tuning_kw), m.LearnedState(), valve_map=fresh(name))
+        state = made.state
+        (state.integral, state.last_flow, state.position, state.needs_reseed, state.resume_position,
+         state.resume_hold_left, state.last_feedforward, state.last_kp, state.process_gain,
+         state.seconds_without_flow) = (integral, last_flow, held, reseed, resume, resume_left, last_ff, last_kp,
+                                        gain, without)
+        before = [integral, _num(last_flow), _num(held), _bool(reseed), _num(resume), resume_left, _num(last_ff),
+                  _num(last_kp), gain, without]
+        inputs = m.ControlInputs(dt=control_dt, flow=flow, ret=ret, boiler=boiler, position=position)
+        wanted_kp = tuning_kw["pid_kp"] * min(tuning_kw["gain_scale_max"], max(tuning_kw["gain_scale_min"],
+            tuning_kw["gain_reference"] / max(0.05, made._valve_gain(inputs))))
+        result = made._inner_loop(inputs, mode, sp, control_dt, cap=cap)
+        position_out, error, kp = result
+        if mode in c.MODES_STOPPED:
+            branch(counts, "stopped")
+        elif mode in (c.MODE_FAILSAFE, c.MODE_EMERGENCY):
+            branch(counts, mode)
+        elif mode == c.MODE_HOLD:
+            branch(counts, "hold_" + ("reseed" if without >= tuning_kw["reseed_after_seconds"] else "keep")
+                   + ("_failsafe" if held is None else "_held"))
+        else:
+            restarted = reseed or held is None
+            branch(counts, "heating_" + ("reseed" if restarted else "running"))
+            if restarted or (resume_left > 0.0 and resume is not None):
+                left = tuning_kw["resume_hold_seconds"] if restarted else resume_left
+                if left > 0.0:
+                    branch(counts, "waiting" if state.resume_hold_left > 0.0 else "wait_over")
+            branch(counts, "kp_" + ("rising" if kp != wanted_kp else "direct"))
+            if cap is not None and position_out == min(100.0, max(0.0, cap)):
+                branch(counts, "at_cap")
+        rows.append([name, _stored(dict(tuning_kw))] + before + [
+            mode, _num(flow), _num(ret), _num(boiler), _num(position), sp, control_dt, _num(cap),
+            position_out, _num(error), kp, state.integral, _num(state.last_flow), _num(state.position),
+            _bool(state.needs_reseed), _num(state.resume_position), state.resume_hold_left,
+            _num(state.last_feedforward), _num(state.last_kp)])
+    show("inner_loop", counts)
+    write(step, "inner_loop.csv",
+          ["valve", "tuning", "integral_before", "last_flow_before", "position_before", "needs_reseed_before",
+           "resume_position_before", "resume_hold_left_before", "last_feedforward_before", "last_kp_before",
+           "process_gain", "seconds_without_flow", "mode", "flow", "ret", "boiler", "position", "flow_setpoint",
+           "control_dt", "cap", "result_position", "result_error", "result_kp", "integral_after", "last_flow_after",
+           "position_after", "needs_reseed_after", "resume_position_after", "resume_hold_left_after",
+           "last_feedforward_after", "last_kp_after"], rows)
+
+    # --- 9. _inner_loop + _command, flera cykler
+    rows, counts = [], {}
+    scenarios = ["kallstart", "pannan", "lucka", "stopp", "hold", "cap"]
+    for i in range(180):
+        scenario = scenarios[i % len(scenarios)]
+        branch(counts, scenario)
+        name = a_valve()
+        tuning_kw = loop_tuning()
+        gain = rng.choice([0.4, 0.4, round(rng.uniform(0.05, 1.5), 4)])
+        ret = round(rng.uniform(24.0, 34.0), 1)
+        boiler = round(rng.choice([75.0, rng.uniform(60.0, 85.0)]), 1)
+        sp = round(ret + rng.uniform(0.05, 0.45) * (boiler - ret), 1)
+        n = rng.randint(2, 12)
+        flow = round(ret + rng.uniform(0.0, 3.0), 2) if scenario == "kallstart" else round(sp + rng.uniform(-2.0, 2.0), 2)
+        reported = rng.choice([0.0, None, round(rng.uniform(0.0, 50.0), 1)])
+        cycles = []
+        gap = rng.randint(0, n - 1)
+        cap_at = rng.randint(0, n - 1)
+        for k in range(n):
+            mode, b, f, cap = c.MODE_HEATING, boiler, flow, None
+            dt = rng.choice([30.0, 30.0, 30.0, 0.0, 60.0])
+            if scenario == "pannan":
+                b = round(70.0 + 10.0 * k / max(1, n - 1), 3)
+            elif scenario == "lucka" and k == gap:
+                b = None
+            elif scenario == "stopp" and n // 3 <= k < 2 * n // 3:
+                mode = rng.choice([c.MODE_WARM, c.MODE_WARM, c.MODE_SUMMER, c.MODE_COAST])
+            elif scenario == "hold" and 0 < k <= gap:
+                mode, f = c.MODE_HOLD, None
+            elif scenario == "cap" and k >= cap_at:
+                cap = rng.choice([0.0, 10.0, 20.0, round(rng.uniform(0.0, 40.0), 1)])
+            cycles.append((mode, f, ret, b, reported, dt, cap))
+            # nästa avläsning: tillloppet går mot börvärdet, ventilen dit den skickades
+            flow = round(flow + (sp - flow) * rng.uniform(0.1, 0.6) + rng.uniform(-0.3, 0.3), 2)
+            if rng.random() < 0.8:
+                reported = None if rng.random() < 0.1 else round(rng.uniform(0.0, 60.0), 1)
+        made = c.HeatingController(m.Tuning(**tuning_kw), m.LearnedState(), valve_map=fresh(name))
+        made.state.process_gain = gain
+        out = m.ControlOutput()
+        made._out = out
+        positions, errors, kps, commands = [], [], [], []
+        for mode, f, r, b, p, dt, cap in cycles:
+            inputs = m.ControlInputs(dt=dt, flow=f, ret=r, boiler=b, position=p)
+            position, error, kp = made._inner_loop(inputs, mode, sp, dt, cap=cap)
+            commands.append(made._command(position, inputs.position, dt, out))
+            positions.append(position)
+            errors.append(error)
+            kps.append(kp)
+        state = made.state
+        cell = "/".join(":".join([mode, _num(f), _num(r), _num(b), _num(p), _num(dt), _num(cap)])
+                        for mode, f, r, b, p, dt, cap in cycles)
+        rows.append([name, _stored(dict(tuning_kw)), gain, sp, cell, _list(positions), _list(errors), _list(kps),
+                     _list(commands), state.integral, _bool(state.needs_reseed), state.resume_hold_left,
+                     _num(state.last_kp), _num(state.last_feedforward)])
+    show("inner_loop_runs", counts)
+    write(step, "inner_loop_runs.csv",
+          ["valve", "tuning", "process_gain", "flow_setpoint", "cycles", "positions", "errors", "kps", "commands",
+           "integral_after", "needs_reseed_after", "resume_hold_left_after", "last_kp_after",
+           "last_feedforward_after"], rows)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -3406,6 +3895,7 @@ def main() -> int:
     delta_and_radiators(core, rng)
     mode_and_heat_source(core, rng)
     rollout(core, rng)
+    inner_loop_and_command(core, rng)
     for step, *modules in (("01-tider", "durations"), ("02-pid", "pid"), ("03-kurvan", "curve"),
                            ("04-ventilkartan", "valvemap"), ("05-kurvtabellen", "points"),
                            ("06-skattarna", "estimators"), ("07-husmodellen", "thermal"),
@@ -3415,7 +3905,8 @@ def main() -> int:
                            ("13-ute-inne-kurvan", "controller"),
                            ("14-deltat-radiatorvakten", "controller"),
                            ("15-laget-varmekallan", "controller"),
-                           ("16-utrullningen", "controller")):
+                           ("16-utrullningen", "controller"),
+                           ("17-inre-loopen-ventilkommandot", "controller")):
         for module in modules:
             copy_source(heating, step, module)
     return 0
