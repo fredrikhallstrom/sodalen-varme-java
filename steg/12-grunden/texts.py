@@ -45,6 +45,7 @@ from .model import (
     TABLE_STEERS,
     TABLE_SWITCHED_OFF,
 )
+from .standin import MODE_AUTO as STANDIN_AUTO, MODE_OFF as STANDIN_OFF, MODE_ON as STANDIN_ON
 from .sweep import (
     ABOUT_BURNT_OUT,
     ABOUT_SELF,
@@ -74,6 +75,30 @@ EMERGENCY_NAMES = {
     EMERGENCY_VALVE: "Fast ventilläge",
     EMERGENCY_FLOW: "Fast tillopp",
 }
+
+
+# The immersion heater standing in for a burner that has stopped
+# (standin.py): the choices, and the warning while it does.
+STANDIN_NAMES = {
+    STANDIN_OFF: "Av",
+    STANDIN_AUTO: "Vid driftstopp",
+    STANDIN_ON: "På",
+}
+
+
+def standin_text(ceiling: float) -> str:
+    """The warning while the heater stands in - with what it holds the
+    boiler at, since that is what the shunt has to work with."""
+    return f"Elpatronen värmer i brännarens ställe - håller pannan på {ceiling:.0f} °C"
+
+
+def standin_status_text(mode: str, active: bool, ceiling: float) -> str:
+    """The card's line under the choice: what the heater is doing now."""
+    if active:
+        return f"Tar över nu - håller pannan på {ceiling:.0f} °C"
+    if mode == STANDIN_AUTO:
+        return "Väntar - tar över om brännaren stannar"
+    return "Av"
 
 
 def emergency_reason(kind: str, position: float, flow: float) -> str:

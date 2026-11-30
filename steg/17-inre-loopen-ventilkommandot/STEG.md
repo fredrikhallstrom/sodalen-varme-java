@@ -177,3 +177,17 @@ Där Python och Java skiljer sig:
   `adrift` (`>=` `positionDriftSeconds`) flaggas *innan* beslutet, så
   flaggan kommer också när `moved` är sant samtidigt. Skickas något nollas
   klockan.
+
+## Nytt i originalet medan steget pågår
+
+- **2026-11-30, elpatron vid driftstopp.** När brännaren stannat tar
+  elpatronen över som värmekälla, och pannskyddet räknar från elpatronens
+  maxtemperatur i stället för brännarens larmgräns. Ny modul
+  [`standin.py`](standin.py), och [`texts.py`](texts.py) har fått
+  `STANDIN_NAMES`, `standin_text` och `standin_status_text`. Båda ligger i
+  den här mappen.
+- **Regulatorn är orörd.** `controller.py` och `model.py` ändrades inte, så
+  `_cold_boiler_cap`, `_inner_loop` och resten räknar som förut och inga
+  facitfiler har ändrats. Det nya sitter i lagret utanför: det bestämmer
+  vad som kommer in i `ControlInputs.boilerLimit` och `boilerFailing`.
+  Stegets tester kräver därför inget av det.

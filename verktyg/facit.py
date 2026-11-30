@@ -3906,7 +3906,8 @@ def main() -> int:
                            ("14-deltat-radiatorvakten", "controller"),
                            ("15-laget-varmekallan", "controller"),
                            ("16-utrullningen", "controller"),
-                           ("17-inre-loopen-ventilkommandot", "controller")):
+                           # Nytt i originalet läggs i det steg som pågår, inte i äldre steg.
+                           ("17-inre-loopen-ventilkommandot", "controller", "texts", "standin")):
         for module in modules:
             copy_source(heating, step, module)
     return 0
