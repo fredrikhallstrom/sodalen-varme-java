@@ -101,7 +101,7 @@ höjer du siffran, och då kommer nästa stegs tester med. Varje stegmapp har:
 | 18 | Regulatorn: inlärningen och dess grindar | `controller.py` | |
 | 19 | Regulatorn: tabellen och förstärkningen | `controller.py` | |
 | 20 | Regulatorn: hela cykeln, sluten slinga och persistens | `controller.py` | |
-| 21 | Skuggläge: tjänst på sodalenservern som jämför med HA live | | |
+| 21 | Skuggläge: tjänst på sodalenservern som jämför med HA live, över HA:s REST-API | | |
 
 Nästa stegs tester skrivs när du närmar dig det, så de följer Pythonversionen
 som den ser ut då.
