@@ -103,7 +103,7 @@ höjer du siffran, och då kommer nästa stegs tester med. Varje stegmapp har:
 | 20 | Regulatorn: hela cykeln, sluten slinga och persistens | `controller.py` | |
 | 21 | Skuggläge: tjänst på sodalenservern som jämför med HA live. REST genomgående (mot HA och i tjänstens eget API), WebSocket för liveuppdatering medan appen är öppen | | |
 | 22 | Snabbkurs i Swift och SwiftUI, utifrån Java: typer och optionals, struct mot class, async/await, hur en vy ritas om, URLSession och WebSocket | | |
-| 23 | Appen: värmesidan i SodalenApp läser portens REST-API och får liveuppdatering över WebSocket medan den är öppen | | |
+| 23 | Appen (du skriver Swiftkoden själv): värmesidan i SodalenApp läser portens REST-API och får liveuppdatering över WebSocket medan den är öppen | | |
 
 Nästa stegs tester skrivs när du närmar dig det, så de följer Pythonversionen
 som den ser ut då.
