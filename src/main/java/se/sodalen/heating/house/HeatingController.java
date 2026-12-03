@@ -1029,7 +1029,7 @@ public class HeatingController {
             return new Inner(0.0, null, 0.0);
         }
 
-        if (MODE_FAILSAFE.contains(mode)) {
+        if (MODE_FAILSAFE.equals(mode)) {
             state.integral = 0.0;
             state.lastFeedforward = null;
             state.needsReseed = true;
@@ -1037,14 +1037,14 @@ public class HeatingController {
             return new Inner(tuning.failsafePosition, null, 0.0);
         }
 
-        if (MODE_EMERGENCY.contains(mode)) {
+        if (MODE_EMERGENCY.equals(mode)) {
             state.integral = 0.0;
             state.needsReseed = true;
             state.lastFlow = inputs.flow;
             return new Inner(clamp(tuning.emergencyPosition, 0.0, 100.0), null, 0.0);
         }
 
-        if (MODE_HOLD.contains(mode)) {
+        if (MODE_HOLD.equals(mode)) {
             if (state.secondsWithoutFlow >= tuning.reseedAfterSeconds) {
                 state.needsReseed = true;
             }
