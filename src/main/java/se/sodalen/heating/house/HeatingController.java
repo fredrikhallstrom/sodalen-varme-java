@@ -6,6 +6,8 @@ import se.sodalen.heating.curve.PointTable;
 import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.forecast.Ensemble;
 import se.sodalen.heating.forecast.Forecasts;
+import se.sodalen.heating.pid.PidGains;
+import se.sodalen.heating.pid.PidResult;
 import se.sodalen.heating.valve.ValveMap;
 
 import java.util.*;
@@ -13,6 +15,8 @@ import java.util.*;
 import static se.sodalen.heating.house.Model.*;
 import static se.sodalen.heating.house.Thermal.radiatorExcess;
 import static se.sodalen.heating.house.Thermal.solarIndex;
+import static se.sodalen.heating.pid.Pid.bumplessIntegral;
+import static se.sodalen.heating.pid.Pid.step;
 
 // Den yttre slingan: vilken tilloppstemperatur huset vill ha just nu (controller.py). Kaskadreglering,
 // som en shuntventil vill ha: den långsamma slingan gör väder och inomhustemperatur till ett
@@ -950,14 +954,63 @@ public class HeatingController {
 
     void shadowValveMap(ControlInputs inputs, String mode, double flowSetpoint, double dt, ControlOutput out) {
 
+        valveMap.observe(inputs.position, inputs.flow, inputs.ret, inputs.boiler, dt);
+
+        if (inputs.position == null || inputs.flow == null || inputs.ret == null || inputs.boiler == null) {
+            said(LEARN_VALVE_MAP, false, "no_data", null);
+        } else {
+            said(LEARN_VALVE_MAP, true, "", null);
+        }
+
+        if (!mode.equals(MODE_HEATING)) {
+            return;
+        }
+
+        Double predicted = valveMap.positionFor(flowSetpoint, inputs.ret, inputs.boiler);
+        out.valveMapPosition = predicted;
+
+        if (
+                valveMap.settled()
+                        && inputs.flow != null
+                        && Math.abs(inputs.flow - flowSetpoint) <= 0.5
+        ) {
+            valveMap.score(predicted, inputs.position, dt);
+        }
+
     }                   // lär ventilkartan varje cykel (LEARN_VALVE_MAP: no_data när något saknas), frågar den bara i heating och poängsätter när ventilen stått still och tilloppet ligger inom 0,5 K av börvärdet
 
     void feedForward(ControlInputs inputs, double flowSetpoint) {
 
+        Double mapped = null;
+        if (tuning.valveFeedforwardGain > 0.0) {
+            mapped = valveMap.positionFor(flowSetpoint, inputs.ret, inputs.boiler);
+        }
+
+        if (mapped != null && state.lastFeedforward != null) {
+            state.integral += clamp(
+                    tuning.valveFeedforwardGain * (mapped - state.lastFeedforward),
+                    -tuning.valveFeedforwardStep,
+                    tuning.valveFeedforwardStep
+            );
+        }
+        state.lastFeedforward = mapped;
+
     }                   // flyttar integralen med ändringen i vad ventilkartan säger, högst valveFeedforwardStep per cykel; inget utan svar, och nästa svar börjar om i stället för att kliva över luckan
 
     String innerMode(ControlInputs inputs, String mode, String emergency) {
-        return null;
+
+        if (!MODE_EMERGENCY.equals(mode) || EMERGENCY_VALVE.equals(emergency)) {
+            return mode;
+        }
+
+        if (inputs.flow == null) {
+            if (state.secondsWithoutFlow >= tuning.failsafeAfterSeconds) {
+                return MODE_FAILSAFE;
+            }
+            return MODE_HOLD;
+        }
+
+        return MODE_HEATING;
     }                   // läget den inre slingan kör i: sig självt, utom nödkörning med fast tillopp som blir heating, eller hold/failsafe utan tilloppsgivare
 
     Inner innerLoop(ControlInputs inputs, String mode, double flowSetpoint, double controlDt) {
@@ -965,18 +1018,181 @@ public class HeatingController {
     }                   // Pythons cap=None
 
     Inner innerLoop(ControlInputs inputs, String mode, double flowSetpoint, double controlDt, Double cap) {
-        return null;
+
+        double top = cap == null ? 100.0 : clamp(cap, 0.0, 100.0);
+
+        if (MODES_STOPPED.contains(mode)) {
+            state.integral = 0.0;
+            state.lastFeedforward = null;
+            state.needsReseed = true;
+            state.lastFlow = inputs.flow;
+            return new Inner(0.0, null, 0.0);
+        }
+
+        if (MODE_FAILSAFE.contains(mode)) {
+            state.integral = 0.0;
+            state.lastFeedforward = null;
+            state.needsReseed = true;
+            state.lastFlow = null;
+            return new Inner(tuning.failsafePosition, null, 0.0);
+        }
+
+        if (MODE_EMERGENCY.contains(mode)) {
+            state.integral = 0.0;
+            state.needsReseed = true;
+            state.lastFlow = inputs.flow;
+            return new Inner(clamp(tuning.emergencyPosition, 0.0, 100.0), null, 0.0);
+        }
+
+        if (MODE_HOLD.contains(mode)) {
+            if (state.secondsWithoutFlow >= tuning.reseedAfterSeconds) {
+                state.needsReseed = true;
+            }
+
+            state.lastFlow = null;
+            Double held = state.position;
+            if (held == null) {
+                held = tuning.failsafePosition;
+            }
+            return new Inner(held, null, 0.0);
+        }
+
+        double flow = inputs.flow;
+
+        double wantedKp = tuning.pidKp * clamp(
+                tuning.gainReference / Math.max(0.05, valveGain(inputs)),
+                tuning.gainScaleMin,
+                tuning.gainScaleMax
+        );
+
+        if (state.needsReseed || state.position == null) {
+            state.lastKp = null;
+        }
+
+        double effectiveKp = risingSlowly(state.lastKp, wantedKp, controlDt, tuning.kpRiseSeconds);
+        state.lastKp = effectiveKp;
+
+        if (state.needsReseed || state.position == null) {
+            state.resumePosition = Math.min(top, resumePosition(inputs, flowSetpoint));
+            state.resumeHoldLeft = tuning.resumeHoldSeconds;
+            state.integral = bumplessIntegral(state.resumePosition);
+            state.needsReseed = false;
+            state.lastFlow = flow;
+        }
+
+        if (state.resumeHoldLeft > 0.0 && state.resumePosition != null) {
+            state.resumeHoldLeft = Math.max(0.0, state.resumeHoldLeft - controlDt);
+            if (flow < flowSetpoint && state.resumeHoldLeft > 0.0) {
+                state.lastFlow = flow;
+                state.lastFeedforward = null;
+                return new Inner(Math.min(top, state.resumePosition), flowSetpoint - flow, effectiveKp);
+            }
+            state.resumeHoldLeft = 0.0;
+            state.integral = clamp(
+                    state.resumePosition - effectiveKp * deadbanded(flowSetpoint - flow, tuning.pidDeadband),
+                    -100.0,
+                    100.0
+            );
+            state.lastFlow = flow;
+        }
+
+        feedForward(inputs, flowSetpoint);
+
+        PidResult result = step(
+                flowSetpoint,
+                flow,
+                state.lastFlow,
+                state.integral,
+                controlDt,
+                new PidGains(effectiveKp,
+                        tuning.pidTi,
+                        tuning.pidTd,
+                        tuning.pidDeadband,
+                        0.0,
+                        top)
+        );
+
+        state.integral = result.integral();
+        state.lastFlow = flow;
+
+        return new Inner(result.output(), result.error(), effectiveKp);
     }                   // ventilläget den här cykeln: stoppade lägen 0, failsafe, emergency och hold fasta, annars PID med återstarten (resumePosition, väntan på vattnet) och framkopplingen; cap är det mesta ventilen får öppna
 
     double valveGain(ControlInputs inputs) {
-        return 0;
+
+        if (tuning.valveMapGain && inputs.boiler != null && inputs.ret != null) {
+            Double position = state.position != null ? state.position : inputs.position;
+            Double mapped = valveMap.gainAt(position, inputs.boiler - inputs.ret);
+            if (mapped != null) {
+                return mapped;
+            }
+        }
+
+        return state.processGain;
     }                   // K tillopp per % slag där ventilen står: kartan när den kan (valveMapGain), annars state.processGain
 
     double resumePosition(ControlInputs inputs, double flowSetpoint) {
-        return 0;
+
+        if (inputs.position != null && !state.needsReseed) {
+            return clamp(inputs.position, 0.0, 100.0);
+        }
+
+        Double mapped = valveMap.positionFor(flowSetpoint, inputs.ret, inputs.boiler);
+        if (mapped != null) {
+            return clamp(mapped, 0.0, 100.0);
+        }
+
+        if (inputs.ret != null && state.processGain > 0.05) {
+            return clamp(
+                    (flowSetpoint - inputs.ret) / state.processGain,
+                    0.0,
+                    tuning.resumePositionMax
+            );
+        }
+
+        if (inputs.position != null) {
+            return clamp(inputs.position, 0.0, 100.0);
+        }
+
+        return 0.0;
     }                   // var slingan startar utan integral att lita på: rapporterat läge i drift, annars kartan, annars förstärkningen (högst resumePositionMax), annars rapporterat läge, annars 0
 
     Double command(double target, Double reported, double dt, ControlOutput out) {
+
+        double wanted = Math.rint(clamp(target, 0.0, 100.0));
+        boolean atEnd = wanted <= 0.0 || wanted >= 100.0;
+
+
+        if (state.position == null) {
+            state.secondsAdrift = 0.0;
+            state.position = wanted;
+            return wanted;
+        }
+
+        if (
+                reported == null
+                        || Math.abs(reported - state.position) < tuning.positionDriftLimit
+        ) {
+            state.secondsAdrift = 0.0;
+        } else {
+            state.secondsAdrift += dt;
+        }
+
+        boolean moved = Math.abs(wanted - state.position)
+                >= tuning.minPositionStep
+                || (atEnd && wanted != state.position);
+
+        boolean aDrift = state.secondsAdrift >= tuning.positionDriftSeconds;
+        if (aDrift) {
+            out.flags.add("valve_adrift");
+        }
+
+        if (moved || aDrift) {
+            state.secondsAdrift = 0.0;
+            state.position = wanted;
+            return wanted;
+        }
+
         return null;
     }                   // läget att skicka, eller null för att lämna ventilen: dödband mot senaste kommandot, ändlägena exakt, en ventil på drift sänds om efter positionDriftSeconds
 }
