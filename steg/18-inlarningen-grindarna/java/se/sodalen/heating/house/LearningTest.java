@@ -143,7 +143,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("När värmekällan inte räcker")
     class TheFellShort {
 
         @Test
@@ -175,7 +174,8 @@ class LearningTest {
 
             assertFalse(loop.fellShort(MODE_HEATING, inputs(DT, 40.0, -5.0, 96.99), 45.0));
             assertTrue(loop.fellShort(MODE_HEATING, inputs(DT, 40.0, -5.0, 97.0), 45.0));
-            assertTrue(loop.fellShort(MODE_HEATING, inputs(DT, 40.0, -5.0, null), 45.0));
+            assertFalse(loop.fellShort(MODE_HEATING, inputs(DT, 40.0, -5.0, null), 45.0),
+                    "utan rapporterat läge används sparade 96 %, under gränsen 97 %");
         }
 
         @Test
@@ -193,7 +193,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("När huset fortfarande blir varmare")
     class TheWarming {
 
         @Test
@@ -227,8 +226,7 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Det kalla huset på väg tillbaka")
-    class TheColdUntilTarget {
+    class TheColdHouse {
 
         @Test
         @DisplayName("Väljer sotning, sparläge, kortfall och av i den ordningen")
@@ -321,7 +319,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Den första stängda grinden")
     class TheEvidenceGate {
 
         @Test
@@ -458,7 +455,7 @@ class LearningTest {
             ControlInputs input = inputs();
             loop.state.secondsSinceSun = 1e6;
             loop.state.secondsSinceTargetChange = 99.0;
-            expectGate("target_changed", null, loop, input, DT, 0.5, 21.0, 45.0, 50.0, SUN_RULE_NONE);
+            expectGate("target_changed", 1.0, loop, input, DT, 0.5, 21.0, 45.0, 50.0, SUN_RULE_NONE);
             loop.state.secondsSinceTargetChange = 101.0;
             expectGate("low_demand", null, loop, input, DT, 0.149, 21.0, 45.0, 50.0, SUN_RULE_NONE);
             expectGate("", null, loop, input, DT, 0.15, 21.0, 45.0, 50.0, SUN_RULE_NONE);
@@ -473,7 +470,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Grindarna utan och med inlärningsknappen")
     class TheMayLearn {
 
         @Test
@@ -494,7 +490,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Att dela en korrigering på kurvan")
     class TheRaiseCurveAt {
 
         @Test
@@ -576,7 +571,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Regressionen som lär balans och lutning")
     class TheRegression {
 
         @Test
@@ -648,7 +642,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("När balansen står i sitt nedre stopp")
     class TheSaturatedBalance {
 
         @Test
@@ -710,7 +703,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Om kurvtabellen får styra")
     class TheTableStatus {
 
         @Test
@@ -737,7 +729,6 @@ class LearningTest {
     }
 
     @Nested
-    @DisplayName("Beslutet om vad som lär")
     class TheLearn {
 
         @Test
@@ -825,7 +816,6 @@ class LearningTest {
 
     @Nested
     @Tag("python")
-    @DisplayName("Samma svar som Python")
     class SameAsPython {
 
         static Tuning tuning(String cell) {

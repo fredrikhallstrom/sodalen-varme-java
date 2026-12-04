@@ -1199,30 +1199,174 @@ public class HeatingController {
     // --- Steg 18: inlärningen och dess grindar ---
 
     boolean fellShort(String mode, ControlInputs inputs, Double flowSetpoint) {
-        return false;
+        return fellShort(mode, inputs, flowSetpoint, null);
     }                   // cap = None, _fell_short
 
     boolean fellShort(String mode, ControlInputs inputs, Double flowSetpoint, Double cap) {
-        return false;
+
+        if (!MODE_HEATING.equals(mode) || flowSetpoint == null || inputs.flow == null) {
+            return false;
+        }
+
+        double position = inputs.position != null ? inputs.position : state.position;
+        double top = cap == null ? 100.0 : cap;
+
+        return (position >= top - tuning.learnPositionMargin && flowSetpoint - inputs.flow > tuning.learnMaxFlowError);
     }                   // _fell_short
 
     boolean warming(Double indoor, Double indoorSlow) {
-        return false;
+        double span = (state.indoorSlow.seconds() - state.indoor.seconds()) / 3600.0;
+        if (indoor == null || indoorSlow == null || span <= 0.0) {
+            return false;
+        }
+
+        return (indoor - indoorSlow) / span >= tuning.learnTargetWarming;
     }                   // _warming
 
     void coldUntilTarget(String mode, ControlInputs inputs, Double indoor, Double indoorSlow,
                          double dt, ControlOutput out) {
+        String cause = null;
+        if (inputs.sweeping) {
+            cause = "sweep";
+        } else if (MODE_COAST.equals(mode)) {
+            cause = "coast";
+        } else if (fellShort(mode, inputs, out.flowSetpoint, out.coldBoilerCap)) {
+            cause = "shortfall";
+            state.secondsSinceShortfall = 0.0;
+        } else if (MODE_OFF.equals(mode)) {
+            cause = "off";
+            state.secondsSinceOff = 0.0;
+        } else {
+            cause = null;
+        }
+
+        if (cause != null) {
+            state.secondsCold = 0.0;
+            state.coldAfter = cause;
+            return;
+        }
+
+        if (state.coldAfter == null) {
+            return;
+        }
+
+        state.secondsCold += dt;
+
+        if (indoor != null && indoor >= tuning.roomTarget
+                || (state.secondsCold >= tuning.learnTargetWaitMaxSeconds && !warming(indoor, indoorSlow))) {
+            state.coldAfter = null;
+        } else {
+            switch (state.coldAfter) {
+                case "sweep":
+                    state.secondsSinceSweep = 0.0;
+                    break;
+                case "coast":
+                    state.secondsSinceCoast = 0.0;
+                    break;
+                case "shortfall":
+                    state.secondsSinceShortfall = 0.0;
+                    break;
+                case "off":
+                    state.secondsSinceOff = 0.0;
+                    break;
+            }
+        }
     }                   // _cold_until_target
 
     Gate evidenceGate(ControlInputs inputs, double dt, double demand, Double indoorSlow,
                       double flowSetpoint, double position) {
-        return null;
+        return evidenceGate(inputs, dt, demand, indoorSlow, flowSetpoint, position, SUN_RULE_LIGHT);
     }                   // sun_rule = SUN_RULE_LIGHT
 
     Gate evidenceGate(ControlInputs inputs, double dt, double demand, Double indoorSlow,
                       double flowSetpoint, double position, String sunRule) {
-        return null;
-    }                   // _evidence_gate
+        double settle = tuning.learnAfterOverrideSeconds;
+
+        if (dt <= 0.0 || indoorSlow == null) {
+            return new Gate("no_indoor", null);
+        }
+
+        if (out != null && out.indoorReadings.stream().anyMatch(reading ->
+                reading.active() && reading.weight() > 0.0 && reading.corrected() == null)) {
+            return new Gate("indoor_partial", null);
+        }
+
+        if (inputs.outdoor == null) {
+            return new Gate("no_outdoor", null);
+        }
+        if (inputs.overrideActive) {
+            return new Gate("override", null);
+        }
+        if (state.secondsSinceOverride < settle) {
+            return new Gate("after_override", settle - state.secondsSinceOverride);
+        }
+
+        if (inputs.sweeping) {
+            return new Gate("sweeping", null);
+        }
+        if (state.coldAfter != null) {
+            return new Gate(COLD_WHY.get(state.coldAfter), null);
+        }
+        if (state.secondsSinceSweep < settle) {
+            return new Gate("after_sweep", settle - state.secondsSinceSweep);
+        }
+        if (state.secondsSinceShortfall < settle) {
+            return new Gate("after_shortfall", settle - state.secondsSinceShortfall);
+        }
+        if (state.secondsSinceOff < settle) {
+            return new Gate("after_off", settle - state.secondsSinceOff);
+        }
+        if (state.secondsSinceCoast < settle) {
+            return new Gate("after_coast", settle - state.secondsSinceCoast);
+        }
+        if (state.secondsSinceFailsafe < settle) {
+            return new Gate("after_failsafe", settle - state.secondsSinceFailsafe);
+        }
+        if (indoorSlow > tuning.roomTarget + tuning.learnAfterFailsafeWarm
+                && state.secondsSinceFailsafe < tuning.learnAfterFailsafeMaxSeconds) {
+            return new Gate("failsafe_warm",
+                    tuning.learnAfterFailsafeMaxSeconds - state.secondsSinceFailsafe);
+        }
+
+        double held = state.sunHeat.value() == null ? 0.0 : state.sunHeat.value();
+        boolean skipSun = SUN_RULE_NONE.equals(sunRule)
+                || (SUN_RULE_TERM.equals(sunRule)
+                && state.sunTerm.known(demand, held, tuning.learnSunError));
+
+        if (!skipSun) {
+            if (state.secondsSinceSun <= 0.0) {
+                return new Gate("sun", null);
+            }
+            if (state.secondsSinceSun < tuning.learnAfterSunSeconds) {
+                return new Gate("after_sun", tuning.learnAfterSunSeconds - state.secondsSinceSun);
+            }
+            if (indoorSlow > tuning.roomTarget + tuning.learnAfterSunWarm
+                    && state.secondsSinceSun < tuning.learnAfterSunMaxSeconds) {
+                return new Gate("sun_warm", tuning.learnAfterSunMaxSeconds - state.secondsSinceSun);
+            }
+        }
+
+        if (indoorSlow > tuning.roomTarget + tuning.learnOverTarget
+                && state.secondsOverTarget < tuning.learnOverTargetMaxSeconds) {
+            return new Gate("over_target", tuning.learnOverTargetMaxSeconds - state.secondsOverTarget);
+        }
+        if (state.secondsSinceTargetChange < tuning.learnSettleSeconds) {
+            return new Gate("target_changed", tuning.learnSettleSeconds - state.secondsSinceTargetChange);
+        }
+        if (demand < tuning.learnMinDemand) {
+            return new Gate("low_demand", null);
+        }
+        if (inputs.flow == null || Math.abs(flowSetpoint - inputs.flow) > tuning.learnMaxFlowError) {
+            return new Gate("flow_off", null);
+        }
+        if (!(tuning.learnPositionMargin <= position
+                && position <= 100.0 - tuning.learnPositionMargin)) {
+            return new Gate("valve_end", null);
+        }
+
+        return new Gate("", null);
+        // _evidence_gate
+    }
 
     boolean evidenceGatesOpen(ControlInputs inputs, double dt, double demand, Double indoorSlow,
                               double flowSetpoint, double position) {
