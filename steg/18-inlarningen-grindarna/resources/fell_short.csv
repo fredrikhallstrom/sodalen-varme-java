@@ -1,0 +1,13 @@
+name;tuning;mode;flowSetpoint;flow;position;statePosition;cap;result
+ordinary;{};heating;45.0;30.0;100.0;;;true
+other_mode;{};warm;45.0;30.0;100.0;;;false
+no_setpoint;{};heating;;30.0;100.0;;;false
+no_flow;{};heating;45.0;;100.0;;;false
+margin_exact;learn_position_margin=f:3.0;heating;45.0;40.0;97.0;;;true
+margin_inside;learn_position_margin=f:3.0;heating;45.0;40.0;96.99;;;false
+flow_error_exact;learn_max_flow_error=f:3.0;heating;45.0;42.0;100.0;;;false
+flow_error_over;learn_max_flow_error=f:3.0;heating;45.0;41.99;100.0;;;true
+cap_exact;learn_position_margin=f:2.0;heating;45.0;30.0;18.0;;20.0;true
+cap_plus_margin;learn_position_margin=f:2.0;heating;45.0;30.0;18.01;;20.0;true
+state_position;{};heating;45.0;30.0;;100.0;;true
+state_position_low;{};heating;45.0;30.0;;10.0;;false

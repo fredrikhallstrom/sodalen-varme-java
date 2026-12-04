@@ -1,0 +1,7 @@
+name;tuning;stateBefore;error;dt;slopeTrimAfter;secondsSaturatedAfter
+not_at_limit;learn_warm_trap_seconds=f:3600.0|learn_saturated_seconds=f:3600.0;balance_shift=f:-13.0|seconds_warm=f:10000.0;-1.0;600.0;0.0;0.0
+warm_clock_short;learn_warm_trap_seconds=f:3600.0|learn_saturated_seconds=f:3600.0;balance_shift=f:-14.0|seconds_warm=f:1000.0;1.0;600.0;0.0;0.0
+not_warm;learn_warm_trap_seconds=f:3600.0|learn_saturated_seconds=f:3600.0;balance_shift=f:-14.0|seconds_warm=f:0.0;1.0;600.0;0.0;0.0
+accumulate;learn_warm_trap_seconds=f:100.0|learn_saturated_seconds=f:3600.0;balance_shift=f:-14.0|seconds_warm=f:100.0|seconds_offset_saturated=f:3590.0;1.0;30.0;0.011602564102564102;0.0
+nudge_hour;learn_warm_trap_seconds=f:100.0|learn_saturated_seconds=f:3600.0;balance_shift=f:-14.0|seconds_warm=f:100.0|seconds_offset_saturated=f:3590.0;1.0;10.0;0.011538461538461537;0.0
+negative_error;learn_warm_trap_seconds=f:100.0|learn_saturated_seconds=f:0.0;balance_shift=f:-14.0|seconds_warm=f:100.0;-1.0;7200.0;-0.023076923076923075;0.0

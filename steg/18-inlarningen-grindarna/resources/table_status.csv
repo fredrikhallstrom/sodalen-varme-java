@@ -1,0 +1,6 @@
+name;tuning;fit;status;steers
+switched_off;table_learning=b:False|learn_enabled=b:False;none;switched_off;false
+learning_off;table_learning=b:True|learn_enabled=b:False;none;learning_off;false
+no_fit;table_learning=b:True|learn_enabled=b:True;none;no_fit;false
+no_chain;table_learning=b:True|learn_enabled=b:True;false;no_chain;false
+steers;table_learning=b:True|learn_enabled=b:True;true;steers;true

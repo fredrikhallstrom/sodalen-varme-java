@@ -1,0 +1,8 @@
+name;indoor;indoorSlow;indoorSeconds;indoorSlowSeconds;warmingRate;result
+climbing;20.5;20.0;3600.0;5400.0;0.5;true
+exact_threshold;20.5;20.0;3600.0;7200.0;0.5;true
+below_threshold;20.49;20.0;3600.0;7200.0;0.5;false
+no_indoor;;20.0;3600.0;7200.0;0.5;false
+no_slow;20.5;;3600.0;7200.0;0.5;false
+zero_span;20.5;20.0;3600.0;3600.0;0.5;false
+negative_span;20.5;20.0;3600.0;0.0;0.5;false

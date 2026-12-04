@@ -3872,6 +3872,412 @@ def inner_loop_and_command(core, rng) -> None:
            "last_feedforward_after"], rows)
 
 
+def learning_and_gates(core, rng) -> None:
+    c, m = core.controller, core.model
+    step = "18-inlarningen-grindarna"
+    Tuning, LearnedState = m.Tuning, m.LearnedState
+
+    def made(tuning_values=None, state_values=None):
+        tuning = Tuning(**(tuning_values or {}))
+        state = LearnedState()
+        for key, value in (state_values or {}).items():
+            setattr(state, key, value)
+        return c.HeatingController(tuning, state), state
+
+    def inputs(dt=30.0, flow=45.0, outdoor=-5.0, **kwargs):
+        return m.ControlInputs(dt=dt, flow=flow, outdoor=outdoor, **kwargs)
+
+    def record_state(state, keys):
+        return {key: getattr(state, key) for key in keys}
+
+    def count(counts, key):
+        counts[key] = counts.get(key, 0) + 1
+
+    # --- _fell_short ----------------------------------------------------
+    rows, counts = [], {}
+    fell_cases = [
+        ("ordinary", {}, c.MODE_HEATING, 45.0, 30.0, 100.0, None, None),
+        ("other_mode", {}, c.MODE_WARM, 45.0, 30.0, 100.0, None, None),
+        ("no_setpoint", {}, c.MODE_HEATING, None, 30.0, 100.0, None, None),
+        ("no_flow", {}, c.MODE_HEATING, 45.0, None, 100.0, None, None),
+        ("margin_exact", {"learn_position_margin": 3.0}, c.MODE_HEATING, 45.0, 40.0, 97.0, None, None),
+        ("margin_inside", {"learn_position_margin": 3.0}, c.MODE_HEATING, 45.0, 40.0, 96.99, None, None),
+        ("flow_error_exact", {"learn_max_flow_error": 3.0}, c.MODE_HEATING, 45.0, 42.0, 100.0, None, None),
+        ("flow_error_over", {"learn_max_flow_error": 3.0}, c.MODE_HEATING, 45.0, 41.99, 100.0, None, None),
+        ("cap_exact", {"learn_position_margin": 2.0}, c.MODE_HEATING, 45.0, 30.0, 18.0, 20.0, None),
+        ("cap_plus_margin", {"learn_position_margin": 2.0}, c.MODE_HEATING, 45.0, 30.0, 18.01, 20.0, None),
+        ("state_position", {}, c.MODE_HEATING, 45.0, 30.0, None, None, 100.0),
+        ("state_position_low", {}, c.MODE_HEATING, 45.0, 30.0, None, None, 10.0),
+    ]
+    for name, tuning_values, mode, flow_setpoint, flow, position, cap, saved_position in fell_cases:
+        loop, state = made(tuning_values, {"position": saved_position})
+        in_ = inputs(flow=flow, position=position)
+        result = loop._fell_short(mode, in_, flow_setpoint, cap)
+        count(counts, "short" if result else "not_short")
+        rows.append([name, _stored2(tuning_values), mode, _num(flow_setpoint), _num(flow), _num(position),
+                     _num(saved_position), _num(cap), _bool(result)])
+    write(step, "fell_short.csv",
+          ["name", "tuning", "mode", "flowSetpoint", "flow", "position", "statePosition", "cap", "result"],
+          rows)
+    print(f"{step}: fell_short " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- _warming -------------------------------------------------------
+    rows, counts = [], {}
+    for name, indoor, indoor_slow, span, expected in (
+            ("climbing", 20.5, 20.0, 0.5, True),
+            ("exact_threshold", 20.5, 20.0, 1.0, True),
+            ("below_threshold", 20.49, 20.0, 1.0, False),
+            ("no_indoor", None, 20.0, 1.0, False),
+            ("no_slow", 20.5, None, 1.0, False),
+            ("zero_span", 20.5, 20.0, 0.0, False),
+            ("negative_span", 20.5, 20.0, -1.0, False)):
+        loop, state = made({"learn_target_warming": 0.5})
+        state.indoor.seconds = 3600.0
+        state.indoor_slow.seconds = state.indoor.seconds + span * 3600.0
+        result = loop._warming(indoor, indoor_slow)
+        assert result is expected, name
+        count(counts, str(result).lower())
+        rows.append([name, _num(indoor), _num(indoor_slow), state.indoor.seconds,
+                     state.indoor_slow.seconds, loop.tuning.learn_target_warming, _bool(result)])
+    write(step, "warming.csv",
+          ["name", "indoor", "indoorSlow", "indoorSeconds", "indoorSlowSeconds", "warmingRate", "result"],
+          rows)
+    print(f"{step}: warming " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- _cold_until_target --------------------------------------------
+    rows, counts = [], {}
+    cold_keys = ("seconds_since_sweep", "seconds_since_coast", "seconds_since_shortfall", "seconds_since_off")
+    cold_cases = [
+        ("sweep_wins", {}, {"cold_after": "off", "seconds_cold": 80.0}, c.MODE_OFF,
+         {"sweeping": True}, 20.0, 20.0, 30.0, 45.0, None, 45.0, 100.0, None),
+        ("coast", {}, {}, c.MODE_COAST, {}, 20.0, 20.0, 30.0, 45.0, None, 45.0, 100.0, None),
+        ("shortfall", {"learn_position_margin": 3.0, "learn_max_flow_error": 3.0}, {}, c.MODE_HEATING,
+         {}, 20.0, 20.0, 30.0, 45.0, None, 30.0, 100.0, None),
+        ("off", {}, {}, c.MODE_OFF, {}, 20.0, 20.0, 30.0, None, None, None, None, None),
+        ("same_cause_resets", {}, {"cold_after": "sweep", "seconds_cold": 500.0,
+                                    "seconds_since_sweep": 999.0}, c.MODE_HEATING,
+         {"sweeping": True}, 20.0, 20.0, 30.0, 45.0, None, 45.0, 50.0, None),
+        ("wait_under_target", {"learn_target_wait_max_seconds": 120.0},
+         {"cold_after": "sweep", "seconds_cold": 90.0, "seconds_since_sweep": 999.0}, c.MODE_HEATING,
+         {}, 20.0, 20.0, 30.0, 45.0, None, 45.0, 50.0, None),
+        ("target_reached", {"learn_target_wait_max_seconds": 120.0},
+         {"cold_after": "shortfall", "seconds_cold": 90.0, "seconds_since_shortfall": 999.0}, c.MODE_HEATING,
+         {}, 21.0, 20.0, 30.0, 45.0, None, 45.0, 50.0, None),
+        ("max_wait_stopped", {"learn_target_wait_max_seconds": 120.0, "learn_target_warming": 0.5},
+         {"cold_after": "off", "seconds_cold": 90.0, "seconds_since_off": 999.0}, c.MODE_HEATING,
+         {}, 20.0, 20.0, 30.0, 45.0, None, 45.0, 50.0, None),
+        ("max_wait_still_warming", {"learn_target_wait_max_seconds": 120.0, "learn_target_warming": 0.2},
+         {"cold_after": "coast", "seconds_cold": 120.0, "seconds_since_coast": 999.0}, c.MODE_HEATING,
+         {}, 20.8, 20.0, 30.0, 45.0, None, 45.0, 50.0, 19.0),
+        ("no_cause", {}, {"cold_after": None, "seconds_cold": 55.0}, c.MODE_HEATING,
+         {}, 20.0, 20.0, 30.0, 45.0, None, 45.0, 50.0, None),
+    ]
+    for name, tuning_values, state_values, mode, input_values, indoor, indoor_slow, dt, flow_setpoint, cap, flow, position, _ in cold_cases:
+        loop, state = made(tuning_values, state_values)
+        in_ = inputs(dt=dt, flow=flow, position=position, sweeping=input_values.get("sweeping", False))
+        out = m.ControlOutput(flow_setpoint=flow_setpoint, cold_boiler_cap=cap)
+        loop._cold_until_target(mode, in_, indoor, indoor_slow, dt, out)
+        after = record_state(state, ("cold_after", "seconds_cold", *cold_keys))
+        count(counts, str(after["cold_after"]) if after["cold_after"] is not None else "cleared_or_none")
+        rows.append([name, _stored2(tuning_values), _stored2(state_values), mode, _bool(in_.sweeping), dt,
+                     _num(indoor), _num(indoor_slow), _num(flow_setpoint), _num(cap), _num(flow), _num(position),
+                     _stored2(after)])
+    write(step, "cold_until_target.csv",
+          ["name", "tuning", "stateBefore", "mode", "sweeping", "dt", "indoor", "indoorSlow",
+           "flowSetpoint", "cap", "flow", "position", "stateAfter"], rows)
+    assert set(m.COLD_CAUSES) <= counts.keys(), f"missing cold causes: {set(m.COLD_CAUSES) - counts.keys()}"
+    print(f"{step}: cold causes " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- _evidence_gate, _evidence_gates_open and _may_learn -----------
+    gate_tuning = {
+        "learn_after_override_seconds": 100.0,
+        "learn_after_sun_seconds": 100.0,
+        "learn_after_sun_warm": 0.3,
+        "learn_after_sun_max_seconds": 600.0,
+        "learn_after_failsafe_warm": 0.3,
+        "learn_after_failsafe_max_seconds": 600.0,
+        "learn_over_target": 0.3,
+        "learn_over_target_max_seconds": 600.0,
+        "learn_settle_seconds": 100.0,
+        "learn_min_demand": 0.15,
+        "learn_max_flow_error": 3.0,
+        "learn_position_margin": 3.0,
+    }
+    gate_state = {
+        "seconds_since_override": 1e6, "seconds_since_coast": 1e6, "seconds_since_sweep": 1e6,
+        "seconds_since_shortfall": 1e6, "seconds_since_off": 1e6, "seconds_since_failsafe": 1e6,
+        "seconds_since_sun": 1e6, "seconds_over_target": 1e6, "seconds_since_target_change": 1e6,
+    }
+    # The known sun term used below has varied demand and light, so both the
+    # fit and its uncertainty are real rather than a hand-made status bit.
+    def taught_term(term):
+        for hour in range(60):
+            demand = 0.3 + 0.3 * (hour % 5) / 4.0
+            light = (0.3, 0.1, 0.0)[hour % 3]
+            noise = ((hour * 37) % 11 - 5) / 100.0
+            term.observe(demand, light, 0.1 - 4.0 * light + noise, 3600.0)
+        return term
+
+    gate_cases = [
+        ("no_indoor_dt", {}, {}, 0.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("no_indoor_slow", {}, {}, 30.0, 0.5, None, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("indoor_partial", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, True),
+        ("no_outdoor", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, None, False, False, "light", None, False),
+        ("override", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, True, False, "light", None, False),
+        ("after_override", {}, {"seconds_since_override": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("sweeping", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, True, "light", None, False),
+        *[(f"cold_{cause}", {}, {"cold_after": cause}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0,
+           False, False, "light", None, False) for cause in m.COLD_CAUSES],
+        ("after_sweep", {}, {"seconds_since_sweep": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("after_shortfall", {}, {"seconds_since_shortfall": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("after_off", {}, {"seconds_since_off": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("after_coast", {}, {"seconds_since_coast": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("after_failsafe", {}, {"seconds_since_failsafe": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("failsafe_warm", {}, {"seconds_since_failsafe": 200.0}, 30.0, 0.5, 21.4, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("sun_now", {}, {"seconds_since_sun": 0.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("after_sun", {}, {"seconds_since_sun": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("sun_warm", {}, {"seconds_since_sun": 200.0}, 30.0, 0.5, 21.4, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("over_target", {}, {"seconds_since_sun": 700.0, "seconds_over_target": 50.0}, 30.0, 0.5, 21.4, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("target_changed", {}, {"seconds_since_target_change": 50.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("low_demand", {}, {}, 30.0, 0.1, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("flow_off", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, 39.0, -5.0, False, False, "light", None, False),
+        ("flow_missing", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, None, -5.0, False, False, "light", None, False),
+        ("valve_end", {}, {}, 30.0, 0.5, 21.0, 45.0, 2.0, 45.0, -5.0, False, False, "light", None, False),
+        ("open", {}, {}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "light", None, False),
+        ("none_ignores_sun", {}, {"seconds_since_sun": 0.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "none", None, False),
+        ("term_unknown_falls_back", {}, {"seconds_since_sun": 0.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "term", 0.3, False),
+        ("term_known_ignores_sun", {"learn_sun_error": 10.0}, {"seconds_since_sun": 0.0}, 30.0, 0.5, 21.0, 45.0, 50.0, 45.0, -5.0, False, False, "term", 0.3, False),
+    ]
+    gate_rows, gate_counts = [], {}
+    gate_keys = ("seconds_since_override", "cold_after", "seconds_since_sweep", "seconds_since_shortfall",
+                 "seconds_since_off", "seconds_since_coast", "seconds_since_failsafe", "seconds_since_sun",
+                 "seconds_over_target", "seconds_since_target_change")
+    for (name, tuning_extra, state_extra, dt, demand, indoor_slow, flow_setpoint, position, flow, outdoor,
+         override, sweeping, sun_rule, sun_heat, partial) in gate_cases:
+        tuning_values = {**gate_tuning, **tuning_extra}
+        state_values = {**gate_state, **state_extra}
+        loop, state = made(tuning_values, state_values)
+        if name == "term_known_ignores_sun":
+            state.sun_term = taught_term(core.sunterm.SunTerm())
+        if sun_heat is not None:
+            state.sun_heat.value = sun_heat
+        in_ = inputs(dt=dt, flow=flow, outdoor=outdoor, override_active=override, sweeping=sweeping)
+        out = m.ControlOutput()
+        if partial:
+            from types import SimpleNamespace
+            out.indoor_readings = [SimpleNamespace(active=True, weight=1.0, corrected=None)]
+        loop._out = out
+        why, left = loop._evidence_gate(in_, dt, demand, indoor_slow, flow_setpoint, position,
+                                        sun_rule=sun_rule)
+        open_ = loop._evidence_gates_open(in_, dt, demand, indoor_slow, flow_setpoint, position)
+        may = loop._may_learn(in_, dt, demand, indoor_slow, flow_setpoint, position)
+        count(gate_counts, why or "open")
+        gate_rows.append([name, _stored2(tuning_values), _stored2(record_state(state, gate_keys)),
+                          _stored2(state.sun_term.as_dict()), _num(state.sun_heat.value), _bool(partial), dt, demand,
+                          _num(indoor_slow), flow_setpoint, position, _num(flow), _num(outdoor), _bool(override),
+                          _bool(sweeping), sun_rule, why, _num(left), _bool(open_), _bool(may)])
+    write(step, "evidence_gate.csv",
+          ["name", "tuning", "state", "sunTerm", "sunHeat", "partial", "dt", "demand", "indoorSlow",
+           "flowSetpoint", "position", "flow", "outdoor", "override", "sweeping", "sunRule", "why", "left",
+           "gatesOpen", "mayLearn"], gate_rows)
+    required_gates = {"no_indoor", "indoor_partial", "no_outdoor", "override", "after_override", "sweeping",
+                      *c.COLD_WHY.values(), "after_sweep", "after_shortfall", "after_off", "after_coast",
+                      "after_failsafe", "failsafe_warm", "sun", "after_sun", "sun_warm", "over_target",
+                      "target_changed", "low_demand", "flow_off", "valve_end", "open"}
+    assert required_gates <= gate_counts.keys(), f"missing gate branches: {required_gates - gate_counts.keys()}"
+    print(f"{step}: evidence_gate " + ", ".join(f"{key} {gate_counts[key]}" for key in gate_counts))
+
+    # --- _raise_curve_at -----------------------------------------------
+    rows, counts = [], {}
+    for index in range(120):
+        tuning_values = {
+            "curve_slope": rng.uniform(0.35, 1.8),
+            "curve_curvature": rng.uniform(0.6, 1.4),
+            "learn_balance_scale": rng.choice([0.0, 1.0, 3.0, rng.uniform(0.5, 5.0)]),
+            "learn_slope_scale": rng.choice([0.0, 0.05, 0.2, rng.uniform(0.01, 0.3)]),
+        }
+        room = Tuning().room_target
+        balance_shift = rng.uniform(-13.0, 2.0)
+        slope_trim = rng.uniform(-0.2, 0.2)
+        loop, state = made(tuning_values, {"balance_shift": balance_shift, "slope_trim": slope_trim})
+        outdoor = rng.choice([room + balance_shift, rng.uniform(-25.0, 18.0)])
+        supply = [0.0, -2.0, 2.0, rng.uniform(-8.0, 8.0)][index % 4]
+        slope_too = index % 3 != 0
+        loop._raise_curve_at(outdoor, supply, slope_too)
+        count(counts, ("positive" if supply > 0 else "negative_or_zero") + ("_slope" if slope_too else "_level"))
+        rows.append([_stored2(tuning_values), balance_shift, slope_trim, outdoor, supply, _bool(slope_too),
+                     state.balance_shift, state.slope_trim])
+    write(step, "raise_curve_at.csv",
+          ["tuning", "balanceShiftBefore", "slopeTrimBefore", "outdoor", "supply", "slopeToo",
+           "balanceShiftAfter", "slopeTrimAfter"], rows)
+    print(f"{step}: raise_curve_at " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- _learn_offset_and_slope ---------------------------------------
+    rows, counts = [], {}
+    learn_cases = [
+        ("first_point", {}, (), (), 0.45, 0.5, 1800.0),
+        ("same_weather", {"learn_min_variance": 0.01}, ((0.4, 0.2, 3600.0),), ((0.4, 0.2, 0.0),), 0.4, 0.6, 3600.0),
+        ("varied_weather", {"learn_min_variance": 0.005},
+         ((0.2, 0.1, 3600.0), (0.4, 0.4, 3600.0), (0.7, 0.7, 3600.0)),
+         ((0.2, 0.1, 0.0), (0.4, 0.4, 0.0), (0.7, 0.7, 0.0)), 0.5, 0.3, 3600.0),
+        ("zero_dt", {}, ((0.2, 0.1, 3600.0),), ((0.2, 0.1, 0.0),), 0.8, -0.5, 0.0),
+    ]
+    for name, tuning_values, curve_points, level_points, demand, error, dt in learn_cases:
+        tuning_values = {"learn_horizon_seconds": 3 * 24 * 3600.0,
+                         "learn_level_horizon_seconds": 12 * 3600.0, **tuning_values}
+        loop, state = made(tuning_values)
+        for x, y, weight in curve_points:
+            state.curve_fit.add(x, y, weight)
+        for x, y, weight in level_points:
+            state.level_fit.add(x, y, weight)
+        before_curve, before_level = _stored2(state.curve_fit.as_dict()), _stored2(state.level_fit.as_dict())
+        loop._learn_offset_and_slope(demand, error, dt)
+        fitted = loop.state.curve_fit.fit(loop.tuning.learn_min_variance)
+        count(counts, "identifiable" if fitted[2] else "not_identifiable")
+        rows.append([name, _stored2(tuning_values), before_curve, before_level, demand, error, dt,
+                     state.balance_shift, state.slope_trim, _stored2(state.curve_fit.as_dict()),
+                     _stored2(state.level_fit.as_dict())])
+    write(step, "learn_offset_and_slope.csv",
+          ["name", "tuning", "curveFitBefore", "levelFitBefore", "demand", "error", "dt", "balanceShift",
+           "slopeTrim", "curveFitAfter", "levelFitAfter"], rows)
+    print(f"{step}: learn_offset_and_slope " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- _learn_from_saturated_offset ----------------------------------
+    rows, counts = [], {}
+    saturated_cases = [
+        ("not_at_limit", {}, {"balance_shift": -13.0, "seconds_warm": 10000.0}, -1.0, 600.0),
+        ("warm_clock_short", {}, {"balance_shift": -14.0, "seconds_warm": 1000.0}, 1.0, 600.0),
+        ("not_warm", {}, {"balance_shift": -14.0, "seconds_warm": 0.0}, 1.0, 600.0),
+        ("accumulate", {"learn_warm_trap_seconds": 100.0, "learn_saturated_seconds": 3600.0},
+         {"balance_shift": -14.0, "seconds_warm": 100.0, "seconds_offset_saturated": 3590.0}, 1.0, 30.0),
+        ("nudge_hour", {"learn_warm_trap_seconds": 100.0, "learn_saturated_seconds": 3600.0},
+         {"balance_shift": -14.0, "seconds_warm": 100.0, "seconds_offset_saturated": 3590.0}, 1.0, 10.0),
+        ("negative_error", {"learn_warm_trap_seconds": 100.0, "learn_saturated_seconds": 0.0},
+         {"balance_shift": -14.0, "seconds_warm": 100.0}, -1.0, 7200.0),
+    ]
+    for name, tuning_values, state_values, error, dt in saturated_cases:
+        tuning_values = {"learn_warm_trap_seconds": 3600.0, "learn_saturated_seconds": 3600.0,
+                         **tuning_values}
+        loop, state = made(tuning_values, state_values)
+        loop._learn_from_saturated_offset(error, dt)
+        count(counts, "nudged" if state.slope_trim != 0.0 else "not_nudged")
+        rows.append([name, _stored2(tuning_values), _stored2(state_values), error, dt,
+                     state.slope_trim, state.seconds_offset_saturated])
+    write(step, "learn_from_saturated_offset.csv",
+          ["name", "tuning", "stateBefore", "error", "dt", "slopeTrimAfter", "secondsSaturatedAfter"], rows)
+    print(f"{step}: saturated_offset " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- table_status and table_steers ---------------------------------
+    from types import SimpleNamespace
+    rows, counts = [], {}
+    table_cases = (
+        ("switched_off", {"table_learning": False, "learn_enabled": False}, None),
+        ("learning_off", {"table_learning": True, "learn_enabled": False}, None),
+        ("no_fit", {"table_learning": True, "learn_enabled": True}, None),
+        ("no_chain", {"table_learning": True, "learn_enabled": True}, False),
+        ("steers", {"table_learning": True, "learn_enabled": True}, True),
+    )
+    for name, tuning_values, steerable in table_cases:
+        loop, _ = made(tuning_values)
+        if steerable is not None:
+            loop.table_fit = SimpleNamespace(steerable=steerable)
+        status = loop.table_status()
+        count(counts, status)
+        rows.append([name, _stored2(tuning_values), "none" if steerable is None else str(steerable).lower(),
+                     status, _bool(loop.table_steers())])
+    write(step, "table_status.csv", ["name", "tuning", "fit", "status", "steers"], rows)
+    expected_statuses = {m.TABLE_STEERS, m.TABLE_SWITCHED_OFF, m.TABLE_LEARNING_OFF, m.TABLE_NO_FIT, m.TABLE_NO_CHAIN}
+    assert expected_statuses <= counts.keys(), f"missing table statuses: {expected_statuses - counts.keys()}"
+    print(f"{step}: table_status " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
+    # --- _learn ---------------------------------------------------------
+    rows, counts = [], {}
+    learn_defaults = {
+        **gate_tuning,
+        "learn_after_override_seconds": 0.0,
+        "learn_after_sun_seconds": 100.0,
+        "learn_after_sun_warm": 0.3,
+        "learn_after_sun_max_seconds": 600.0,
+        "learn_over_target": 0.3,
+        "learn_over_target_max_seconds": 600.0,
+        "learn_settle_seconds": 0.0,
+        "learn_enabled": True,
+        "learn_sun_term": False,
+        "table_learning": True,
+    }
+    normal_state = {**gate_state, "seconds_since_override": 1e6, "seconds_since_target_change": 1e6}
+    def learn_ready_term():
+        return taught_term(core.sunterm.SunTerm())
+
+    learn_cases = [
+        ("closed_gate", {"learn_sun_term": False}, {**normal_state, "seconds_since_sun": 0.0},
+         30.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, None, False),
+        ("learning_disabled", {"learn_enabled": False}, normal_state,
+         30.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, None, False),
+        ("table_steers", {"learn_sun_term": False}, normal_state,
+         30.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, True, False),
+        ("ordinary_learning", {"learn_sun_term": False}, normal_state,
+         30.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, None, False),
+        ("sun_learning_open", {"learn_sun_term": True}, normal_state,
+         3600.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, None, True),
+        ("sun_known_sunny", {"learn_sun_term": True, "learn_sun_error": 10.0},
+         {**normal_state, "seconds_since_sun": 0.0}, 30.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, None, True),
+        ("sun_unknown_sunny", {"learn_sun_term": True}, {**normal_state, "seconds_since_sun": 0.0},
+         30.0, 0.5, 20.0, 45.0, 50.0, 45.0, -5.0, None, True),
+    ]
+    learn_keys = ("cold_after", "seconds_since_override", "seconds_since_coast", "seconds_since_sweep",
+                  "seconds_since_shortfall", "seconds_since_off", "seconds_since_failsafe", "seconds_since_sun",
+                  "seconds_over_target", "seconds_since_target_change", "balance_shift", "slope_trim",
+                  "learn_hours", "seconds_offset_saturated", "seconds_warm")
+    for name, tuning_extra, state_values, dt, demand, indoor_slow, flow_setpoint, position, flow, outdoor, fit, sunny in learn_cases:
+        tuning_values = {**learn_defaults, **tuning_extra}
+        loop, state = made(tuning_values, state_values)
+        if name in ("sun_known_sunny",):
+            state.sun_term = learn_ready_term()
+        if sunny:
+            state.sun_heat.value = 0.3
+        if fit is True:
+            loop.table_fit = SimpleNamespace(steerable=True)
+        in_ = inputs(dt=dt, flow=flow, outdoor=outdoor)
+        out = m.ControlOutput()
+        loop._out = out
+        before_hours = state.learn_hours
+        before_curve = _stored2(state.curve_fit.as_dict())
+        before_level = _stored2(state.level_fit.as_dict())
+        before_state = _stored2(record_state(state, learn_keys))
+        before_sun_term = _stored2(state.sun_term.as_dict())
+        before_sun_heat = _num(state.sun_heat.value)
+        loop._learn(inputs=in_, dt=dt, demand=demand, indoor_slow=indoor_slow,
+                    flow_setpoint=flow_setpoint, position=position)
+        curve_said = out.learning.get(m.LEARN_CURVE, (None, None, None))
+        sun_said = out.learning.get(m.LEARN_SUN, (None, None, None))
+        if curve_said[1] == "table_steers":
+            count(counts, "table_steers")
+        elif curve_said[1] == "off":
+            count(counts, "learning_off")
+        elif curve_said[0]:
+            count(counts, "learned" if curve_said[1] == "" else curve_said[1])
+        else:
+            count(counts, "gate:" + str(curve_said[1]))
+        rows.append([name, _stored2(tuning_values), before_state, _stored2(record_state(state, learn_keys)),
+                     before_sun_term, _stored2(state.sun_term.as_dict()), before_sun_heat, _num(state.sun_heat.value),
+                     _bool(sunny),
+                     "steers" if fit else "none", dt, demand, indoor_slow, flow_setpoint, position,
+                     _num(flow), _num(outdoor), before_hours, curve_said[0], curve_said[1], _num(curve_said[2]),
+                     sun_said[0], sun_said[1], _num(sun_said[2]), state.balance_shift, state.slope_trim,
+                     state.learn_hours, before_curve, _stored2(state.curve_fit.as_dict()), before_level,
+                     _stored2(state.level_fit.as_dict())])
+    write(step, "learn.csv",
+          ["name", "tuning", "stateBefore", "stateAfter", "sunTermBefore", "sunTermAfter", "sunHeatBefore",
+           "sunHeatAfter", "sunny", "tableFit", "dt", "demand",
+           "indoorSlow", "flowSetpoint", "position", "flow", "outdoor", "learnHoursBefore",
+           "curveLearning", "curveWhy", "curveValue", "sunLearning", "sunWhy", "sunValue", "balanceShift",
+           "slopeTrim", "learnHoursAfter", "curveFitBefore", "curveFitAfter", "levelFitBefore", "levelFitAfter"],
+          rows)
+    required_exits = {"gate:sun", "learning_off", "table_steers", "learned", "sun_off"}
+    assert required_exits <= counts.keys(), f"missing learn exits: {required_exits - counts.keys()}"
+    print(f"{step}: learn exits " + ", ".join(f"{key} {counts[key]}" for key in counts))
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -3896,6 +4302,7 @@ def main() -> int:
     mode_and_heat_source(core, rng)
     rollout(core, rng)
     inner_loop_and_command(core, rng)
+    learning_and_gates(core, rng)
     for step, *modules in (("01-tider", "durations"), ("02-pid", "pid"), ("03-kurvan", "curve"),
                            ("04-ventilkartan", "valvemap"), ("05-kurvtabellen", "points"),
                            ("06-skattarna", "estimators"), ("07-husmodellen", "thermal"),
@@ -3907,7 +4314,8 @@ def main() -> int:
                            ("15-laget-varmekallan", "controller"),
                            ("16-utrullningen", "controller"),
                            # Nytt i originalet läggs i det steg som pågår, inte i äldre steg.
-                           ("17-inre-loopen-ventilkommandot", "controller", "texts", "standin")):
+                           ("17-inre-loopen-ventilkommandot", "controller", "texts", "standin"),
+                           ("18-inlarningen-grindarna", "controller")):
         for module in modules:
             copy_source(heating, step, module)
     return 0

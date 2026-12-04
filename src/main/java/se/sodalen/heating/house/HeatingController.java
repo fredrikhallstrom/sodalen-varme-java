@@ -1195,4 +1195,66 @@ public class HeatingController {
 
         return null;
     }                   // läget att skicka, eller null för att lämna ventilen: dödband mot senaste kommandot, ändlägena exakt, en ventil på drift sänds om efter positionDriftSeconds
+
+    // --- Steg 18: inlärningen och dess grindar ---
+
+    boolean fellShort(String mode, ControlInputs inputs, Double flowSetpoint) {
+        return false;
+    }                   // cap = None, _fell_short
+
+    boolean fellShort(String mode, ControlInputs inputs, Double flowSetpoint, Double cap) {
+        return false;
+    }                   // _fell_short
+
+    boolean warming(Double indoor, Double indoorSlow) {
+        return false;
+    }                   // _warming
+
+    void coldUntilTarget(String mode, ControlInputs inputs, Double indoor, Double indoorSlow,
+                         double dt, ControlOutput out) {
+    }                   // _cold_until_target
+
+    Gate evidenceGate(ControlInputs inputs, double dt, double demand, Double indoorSlow,
+                      double flowSetpoint, double position) {
+        return null;
+    }                   // sun_rule = SUN_RULE_LIGHT
+
+    Gate evidenceGate(ControlInputs inputs, double dt, double demand, Double indoorSlow,
+                      double flowSetpoint, double position, String sunRule) {
+        return null;
+    }                   // _evidence_gate
+
+    boolean evidenceGatesOpen(ControlInputs inputs, double dt, double demand, Double indoorSlow,
+                              double flowSetpoint, double position) {
+        return false;
+    }                   // _evidence_gates_open
+
+    boolean mayLearn(ControlInputs inputs, double dt, double demand, Double indoorSlow,
+                     double flowSetpoint, double position) {
+        return false;
+    }                   // _may_learn
+
+    void raiseCurveAt(double outdoor, double supply, boolean slopeToo) {
+    }                   // _raise_curve_at
+
+    void learnOffsetAndSlope(double demand, double error, double dt) {
+    }                   // _learn_offset_and_slope
+
+    void learnFromSaturatedOffset(double error, double dt) {
+    }                   // _learn_from_saturated_offset
+
+    public String tableStatus() {
+        return null;
+    }                   // table_status
+
+    public boolean tableSteers() {
+        return false;
+    }                   // table_steers
+
+    void learn(ControlInputs inputs, double dt, double demand, Double indoorSlow,
+               double flowSetpoint, double position) {
+    }                   // _learn
+
+    void calibrateExpectedDelta(ControlInputs inputs, double demand, double indoorSlow, double dt) {
+    }                   // steg 19
 }
