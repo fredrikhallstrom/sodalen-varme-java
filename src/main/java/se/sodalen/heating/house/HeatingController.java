@@ -4,6 +4,7 @@ import se.sodalen.heating.curve.Curve;
 import se.sodalen.heating.curve.CurveFit;
 import se.sodalen.heating.curve.PointTable;
 import se.sodalen.heating.estimate.Ewma;
+import se.sodalen.heating.estimate.Fit;
 import se.sodalen.heating.forecast.Ensemble;
 import se.sodalen.heating.forecast.Forecasts;
 import se.sodalen.heating.pid.PidGains;
@@ -1370,33 +1371,202 @@ public class HeatingController {
 
     boolean evidenceGatesOpen(ControlInputs inputs, double dt, double demand, Double indoorSlow,
                               double flowSetpoint, double position) {
-        return false;
+
+        Gate result = evidenceGate(inputs, dt, demand, indoorSlow, flowSetpoint, position);
+        return result.why().isEmpty();
     }                   // _evidence_gates_open
 
     boolean mayLearn(ControlInputs inputs, double dt, double demand, Double indoorSlow,
                      double flowSetpoint, double position) {
-        return false;
+
+        if (!tuning.learnEnabled) {
+            return false;
+        }
+
+        return evidenceGatesOpen(inputs, dt, demand, indoorSlow, flowSetpoint, position);
     }                   // _may_learn
 
     void raiseCurveAt(double outdoor, double supply, boolean slopeToo) {
+
+        double slope = effectiveSlope();
+        double balance = balance();
+        if (supply > 0.0) {
+            outdoor = Math.min(outdoor, balance - 1.0);
+        }
+
+        double perBalance = curveFlow(outdoor, slope, balance + 0.5)
+                - curveFlow(outdoor, slope, balance - 0.5);
+        double perSlope = (curveFlow(outdoor, slope + 0.01, balance)
+                - curveFlow(outdoor, slope - 0.01, balance)) / 0.02;
+        double weightBalance = Math.pow(perBalance * tuning.learnBalanceScale, 2.0);
+        double weightSlope = slopeToo
+                ? Math.pow(perSlope * tuning.learnSlopeScale, 2.0)
+                : 0.0;
+        double room = weightBalance + Math.pow(perSlope * tuning.learnSlopeScale, 2.0);
+
+        if (room <= 0.0) {
+            return;
+        }
+
+        if (perBalance != 0.0) {
+            state.balanceShift = clamp(
+                    state.balanceShift + supply * perBalance
+                            * Math.pow(tuning.learnBalanceScale, 2.0) / room,
+                    tuning.balanceShiftMin,
+                    tuning.balanceShiftMax
+            );
+        }
+
+        if (weightSlope > 0.0) {
+            state.slopeTrim = clamp(
+                    state.slopeTrim + supply * perSlope
+                            * Math.pow(tuning.learnSlopeScale, 2.0) / room,
+                    tuning.slopeMin - tuning.curveSlope,
+                    tuning.slopeMax - tuning.curveSlope
+            );
+        }
     }                   // _raise_curve_at
 
     void learnOffsetAndSlope(double demand, double error, double dt) {
+
+        double hours = dt / 3600.0;
+        state.curveFit.add(demand, error, dt);
+        state.levelFit.add(demand, error, 0.0);
+
+        Fit fit = state.curveFit.fit(tuning.learnMinVariance);
+        double levelOutdoor = tuning.roomTarget - state.levelFit.meanX() * tuning.designSpan();
+        raiseCurveAt(
+                levelOutdoor,
+                tuning.learnOffsetRate * hours * tuning.roomGain * state.levelFit.meanY(),
+                true
+        );
+
+        if (fit.identifiable()) {
+            double needed = tuning.roomGain * fit.slope() / tuning.designSpan();
+            double before = state.slopeTrim;
+            double meanOutdoor = tuning.roomTarget - state.curveFit.meanX() * tuning.designSpan();
+            double held = curveFlow(meanOutdoor, effectiveSlope(), balance());
+            double pull = Math.min(1.0, tuning.learnSlopePull * hours) * before;
+            state.slopeTrim = clamp(
+                    before - pull + tuning.learnSlopeRate * hours * needed,
+                    tuning.slopeMin - tuning.curveSlope,
+                    tuning.slopeMax - tuning.curveSlope
+            );
+
+            double moved = curveFlow(meanOutdoor, effectiveSlope(), balance());
+            if (moved != held) {
+                raiseCurveAt(meanOutdoor, held - moved, false);
+            }
+        }
     }                   // _learn_offset_and_slope
 
     void learnFromSaturatedOffset(double error, double dt) {
+
+        boolean stuck = state.balanceShift <= tuning.balanceShiftMin + 1e-6
+                && state.secondsWarm >= tuning.learnWarmTrapSeconds;
+        if (stuck) {
+            state.secondsOffsetSaturated += dt;
+        } else {
+            state.secondsOffsetSaturated = 0.0;
+        }
+
+        if (state.secondsOffsetSaturated >= tuning.learnSaturatedSeconds) {
+            state.slopeTrim = clamp(
+                    state.slopeTrim
+                            + tuning.learnSaturatedSlopeRate
+                            * (state.secondsOffsetSaturated / 3600.0)
+                            * tuning.roomGain
+                            * error
+                            / tuning.designSpan(),
+                    tuning.slopeMin - tuning.curveSlope,
+                    tuning.slopeMax - tuning.curveSlope
+            );
+            state.secondsOffsetSaturated = 0.0;
+        }
     }                   // _learn_from_saturated_offset
 
     public String tableStatus() {
-        return null;
+
+        if (!tuning.tableLearning) {
+            return TABLE_SWITCHED_OFF;
+        }
+        if (!tuning.learnEnabled) {
+            return TABLE_LEARNING_OFF;
+        }
+        if (tableFit == null) {
+            return TABLE_NO_FIT;
+        }
+        if (!tableFit.steerable()) {
+            return TABLE_NO_CHAIN;
+        }
+
+        return TABLE_STEERS;
     }                   // table_status
 
     public boolean tableSteers() {
-        return false;
+        return TABLE_STEERS.equals(tableStatus());
     }                   // table_steers
 
     void learn(ControlInputs inputs, double dt, double demand, Double indoorSlow,
                double flowSetpoint, double position) {
+
+        double held = state.sunHeat.value() == null ? 0.0 : state.sunHeat.value();
+        Gate gate;
+
+        if (tuning.learnSunTerm) {
+            Gate baseGate = evidenceGate(inputs, dt, demand, indoorSlow,
+                    flowSetpoint, position, SUN_RULE_NONE);
+            if (!baseGate.why().isEmpty()) {
+                said(LEARN_SUN, false, baseGate.why(), baseGate.left());
+            } else {
+                state.sunTerm.observe(demand, held, tuning.roomTarget - indoorSlow, dt);
+                Double share = state.sunTerm.share(demand);
+                if (share == null) {
+                    said(LEARN_SUN, true, "sun_term_hours", (double) state.sunTerm.hours);
+                } else {
+                    said(LEARN_SUN, true, "", share);
+                }
+            }
+            gate = evidenceGate(inputs, dt, demand, indoorSlow,
+                    flowSetpoint, position, SUN_RULE_TERM);
+        } else {
+            said(LEARN_SUN, false, "off", null);
+            gate = evidenceGate(inputs, dt, demand, indoorSlow, flowSetpoint, position);
+        }
+
+        if (!tuning.learnEnabled) {
+            gate = new Gate("off", null);
+        }
+        if (!gate.why().isEmpty()) {
+            said(LEARN_CURVE, false, gate.why(), gate.left());
+            said(LEARN_DELTA, false, gate.why(), gate.left());
+            return;
+        }
+
+        double error = tuning.roomTarget - indoorSlow;
+        if (tuning.learnSunTerm) {
+            error -= state.sunTerm.correction(demand, held);
+        }
+
+        Gate lightGate = tuning.learnSunTerm
+                ? evidenceGate(inputs, dt, demand, indoorSlow, flowSetpoint, position)
+                : new Gate("", null);
+
+        if (!tableSteers()) {
+            learnOffsetAndSlope(demand, error, dt);
+            learnFromSaturatedOffset(error, dt);
+            said(LEARN_CURVE, true, lightGate.why().isEmpty() ? "" : "sun_off", state.learnHours);
+        } else {
+            said(LEARN_CURVE, false, "table_steers", null);
+        }
+
+        state.learnHours += dt / 3600.0;
+
+        if (!lightGate.why().isEmpty()) {
+            said(LEARN_DELTA, false, lightGate.why(), lightGate.left());
+        } else {
+            calibrateExpectedDelta(inputs, demand, indoorSlow, dt);
+        }
     }                   // _learn
 
     void calibrateExpectedDelta(ControlInputs inputs, double demand, double indoorSlow, double dt) {

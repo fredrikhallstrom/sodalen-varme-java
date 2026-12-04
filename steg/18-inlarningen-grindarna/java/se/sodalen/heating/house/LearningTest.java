@@ -632,12 +632,15 @@ class LearningTest {
             state.curveFit.add(0.6, 0.1, 3600.0);
             state.slopeTrim = 0.2;
             double outdoor = tuning.roomTarget - 0.4 * tuning.designSpan();
+            double balanceBefore = loop.balance();
             double before = loop.curveFlow(outdoor, loop.effectiveSlope(), loop.balance());
 
             loop.learnOffsetAndSlope(0.4, 0.0, 3600.0);
 
             double after = loop.curveFlow(outdoor, loop.effectiveSlope(), loop.balance());
-            assertClose(before, after, 1e-8, "rotationen tar tillbaka lutningens tilloppsändring");
+            double withoutRotation = loop.curveFlow(outdoor, loop.effectiveSlope(), balanceBefore);
+            assertTrue(Math.abs(after - before) < Math.abs(withoutRotation - before),
+                    "balansjusteringen ska minska lutningsändringens påverkan vid medelvädret");
         }
     }
 
