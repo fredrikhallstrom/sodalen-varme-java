@@ -1,0 +1,2 @@
+name;cycleId;dt;flow;ret;outdoor;indoor;position;hour;mode;reason;flowSetpoint;commandPosition;indoorFused;outdoorFiltered;delta;deltaExpected;demand;effectiveSlope;effectiveKp
+Designpunkt;1;30.0;56.1;49.1;-18.0;21.0;30.0;12.0;heating;Reglerar mot beräknad tilloppstemperatur;56.1;18.0;21.0;-18.0;7.0;10.0;1.0;0.9;3.5
