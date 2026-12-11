@@ -4526,6 +4526,109 @@ def table_and_gain(core, rng) -> None:
           rows)
 
 
+def whole_cycle(core, rng) -> None:
+    c, m = core.controller, core.model
+    step = "20-reglercykeln"
+    Tuning, LearnedState = m.Tuning, m.LearnedState
+
+    def control_inputs(values):
+        values = dict(values)
+        indoor = values.pop("indoor", None)
+        values["indoor"] = [] if indoor is None else [
+            m.SensorReading("rum", indoor, m.ROLE_ROOM, 1.0)
+        ]
+        return m.ControlInputs(**values)
+
+    def saved_fields(state):
+        names = (
+            "integral", "last_flow", "position", "needs_reseed", "seconds_without_flow",
+            "seconds_stopped", "seconds_since_stop", "seconds_steady", "seconds_warm",
+            "last_flow_setpoint", "coasting", "recovering", "boiler_overheated",
+            "process_gain", "balance_shift", "slope_trim",
+        )
+        return {name: getattr(state, name) for name in names}
+
+    def learning_cell(out):
+        return "|".join(
+            ",".join((key, _bool(value[0]), value[1], _num(value[2])))
+            for key, value in out.learning.items()
+        )
+
+    base = {
+        "dt": 30.0, "flow": 45.0, "ret": 38.0, "outdoor": -5.0,
+        "indoor": 21.0, "position": 30.0, "hour": 12.0,
+    }
+    cases = [
+        ("heating", {"learn_enabled": False}, {},
+         {**base, "outdoor": -18.0, "flow": 56.1, "ret": 49.1}),
+        ("heating_disabled", {"learn_enabled": False}, {},
+         {**base, "heating_enabled": False}),
+        ("emergency_flow", {"learn_enabled": False, "emergency_flow": 42.0}, {},
+         {**base, "emergency": m.EMERGENCY_FLOW}),
+        ("supply_missing_hold", {"learn_enabled": False},
+         {"integral": 4.0, "last_flow": 45.0, "position": 30.0, "needs_reseed": False},
+         {**base, "flow": None, "ret": None}),
+        ("late_cycle", {"learn_enabled": False},
+         {"integral": 4.0, "last_flow": 45.0, "position": 30.0, "needs_reseed": False},
+         {**base, "dt": 7200.0, "flow": 45.0}),
+        ("coast_recovery", {
+            "learn_enabled": False, "coast_recovery_gain": 2.0, "coast_comfort_band": 2.0,
+        }, {"recovering": True}, {**base, "indoor": 19.0}),
+    ]
+
+    rows = []
+    for name, tuning_values, state_values, input_values in cases:
+        tuning = Tuning(**tuning_values)
+        state = LearnedState(**state_values)
+        loop = c.HeatingController(tuning, state)
+        out = loop.step(control_inputs(input_values))
+        rows.append([
+            name, _stored2(tuning_values), _stored2(state_values), "",
+            _stored2(input_values), out.mode, out.reason, _num(out.flow_setpoint),
+            _num(out.command_position), _num(out.position), _num(out.failsafe_flow),
+            _num(out.flow_error), _num(out.curve_flow), out.room_trim, out.override_trim,
+            out.delta_trim, _num(out.indoor_fused), _num(out.indoor_slow),
+            _num(out.outdoor_filtered), _num(out.curve_outdoor), _num(out.outdoor_summer),
+            _num(out.delta), _num(out.delta_expected), out.demand, out.effective_slope,
+            out.effective_kp, _bool(out.heat_source) if out.heat_source is not None else None,
+            _num(out.cold_boiler_cap), "|".join(out.flags), "|".join(out.degraded),
+            learning_cell(out), _stored2(saved_fields(state)),
+        ])
+
+    # A cycle boundary must not change the answer: persist all of LearnedState,
+    # restore it, then give the resumed controller the next measurement.
+    tuning_values = {"learn_enabled": False}
+    first_values = {**base, "indoor": 20.5}
+    next_values = {**base, "indoor": 20.2, "flow": 44.0, "ret": 37.0}
+    tuning = Tuning(**tuning_values)
+    state = LearnedState()
+    loop = c.HeatingController(tuning, state)
+    loop.step(control_inputs(first_values))
+    restored_state = LearnedState.from_dict(state.as_dict(), tuning)
+    resumed = c.HeatingController(tuning, restored_state)
+    out = resumed.step(control_inputs(next_values))
+    rows.append([
+        "restart", _stored2(tuning_values), "{}", _stored2(first_values), _stored2(next_values),
+        out.mode, out.reason, _num(out.flow_setpoint), _num(out.command_position),
+        _num(out.position), _num(out.failsafe_flow), _num(out.flow_error), _num(out.curve_flow),
+        out.room_trim, out.override_trim, out.delta_trim, _num(out.indoor_fused),
+        _num(out.indoor_slow), _num(out.outdoor_filtered), _num(out.curve_outdoor),
+        _num(out.outdoor_summer), _num(out.delta), _num(out.delta_expected), out.demand,
+        out.effective_slope, out.effective_kp,
+        _bool(out.heat_source) if out.heat_source is not None else None,
+        _num(out.cold_boiler_cap), "|".join(out.flags), "|".join(out.degraded),
+        learning_cell(out), _stored2(saved_fields(restored_state)),
+    ])
+
+    write(step, "cycle.csv",
+          ["name", "tuning", "stateBefore", "firstInputs", "inputs", "mode", "reason",
+           "flowSetpoint", "commandPosition", "position", "failsafeFlow", "flowError", "curveFlow",
+           "roomTrim", "overrideTrim", "deltaTrim", "indoorFused", "indoorSlow", "outdoorFiltered",
+           "curveOutdoor", "outdoorSummer", "delta", "deltaExpected", "demand", "effectiveSlope",
+           "effectiveKp", "heatSource", "coldBoilerCap", "flags", "degraded", "learning", "stateAfter"],
+          rows)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -4552,6 +4655,7 @@ def main() -> int:
     inner_loop_and_command(core, rng)
     learning_and_gates(core, rng)
     table_and_gain(core, rng)
+    whole_cycle(core, rng)
     for step, *modules in (("01-tider", "durations"), ("02-pid", "pid"), ("03-kurvan", "curve"),
                            ("04-ventilkartan", "valvemap"), ("05-kurvtabellen", "points"),
                            ("06-skattarna", "estimators"), ("07-husmodellen", "thermal"),
@@ -4565,7 +4669,8 @@ def main() -> int:
                            # Nytt i originalet läggs i det steg som pågår, inte i äldre steg.
                            ("17-inre-loopen-ventilkommandot", "controller", "texts", "standin"),
                            ("18-inlarningen-grindarna", "controller"),
-                           ("19-tabellen-och-forstarkningen", "controller")):
+                           ("19-tabellen-och-forstarkningen", "controller"),
+                           ("20-reglercykeln", "controller")):
         for module in modules:
             copy_source(heating, step, module)
     return 0

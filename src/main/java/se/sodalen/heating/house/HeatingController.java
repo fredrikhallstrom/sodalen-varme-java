@@ -5,6 +5,7 @@ import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.estimate.Fit;
 import se.sodalen.heating.forecast.Ensemble;
 import se.sodalen.heating.forecast.Forecasts;
+import se.sodalen.heating.pid.Pid;
 import se.sodalen.heating.pid.PidGains;
 import se.sodalen.heating.pid.PidResult;
 import se.sodalen.heating.valve.ValveMap;
@@ -15,7 +16,6 @@ import static se.sodalen.heating.house.Model.*;
 import static se.sodalen.heating.house.Thermal.radiatorExcess;
 import static se.sodalen.heating.house.Thermal.solarIndex;
 import static se.sodalen.heating.pid.Pid.bumplessIntegral;
-import static se.sodalen.heating.pid.Pid.step;
 
 // Den yttre slingan: vilken tilloppstemperatur huset vill ha just nu (controller.py). Kaskadreglering,
 // som en shuntventil vill ha: den långsamma slingan gör väder och inomhustemperatur till ett
@@ -1097,7 +1097,7 @@ public class HeatingController {
 
         feedForward(inputs, flowSetpoint);
 
-        PidResult result = step(
+        PidResult result = Pid.step(
                 flowSetpoint,
                 flow,
                 state.lastFlow,
@@ -1802,4 +1802,8 @@ public class HeatingController {
             state.processGain = fit.slope();
         }
     }                   // _learn_gain
+
+    ControlOutput step(ControlInputs inputs) {
+        return null;
+    }                   // step
 }
