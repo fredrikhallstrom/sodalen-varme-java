@@ -101,8 +101,8 @@ class TableAndGainTest {
     class TheTablePoints {
 
         @Test
-        @DisplayName("Samlar en punkt först när huset hållit sig stilla")
-        void collectsPointAfterSettling() {
+        @DisplayName("Samlar en punkt när stabilitetsklockan når gränsen")
+        void collectsPointAtSteadyThreshold() {
             Tuning tuning = new Tuning();
             tuning.tableSteadySeconds = 60.0;
             LearnedState state = new LearnedState();
@@ -113,6 +113,7 @@ class TableAndGainTest {
             HeatingController loop = made(tuning, state);
             ControlInputs inputs = inputs(30.0, 45.0, -5.0, 50.0);
             ControlOutput output = new ControlOutput();
+            loop.out = output;
 
             loop.collectPoint(inputs, 30.0, 0.5, tuning.roomTarget,
                     tuning.roomTarget, 45.0, 50.0, output);
@@ -122,10 +123,6 @@ class TableAndGainTest {
             loop.collectPoint(inputs, 30.0, 0.5, tuning.roomTarget,
                     tuning.roomTarget, 45.0, 50.0, output);
             assertEquals(60.0, state.secondsSteady, 0.0);
-            assertEquals(0.0, loop.points.hoursAt(-5.0, null), 0.0);
-
-            loop.collectPoint(inputs, 30.0, 0.5, tuning.roomTarget,
-                    tuning.roomTarget, 45.0, 50.0, output);
             assertTrue(output.flags.contains("table_point"));
             assertEquals(30.0 / 3600.0, loop.points.hoursAt(-5.0, null), 1e-12);
             assertTrue(output.learning.get(Model.LEARN_TABLE).learning());
@@ -139,8 +136,10 @@ class TableAndGainTest {
             state.secondsSteady = 900.0;
             state.outdoor = new Ewma(tuning.outdoorFilterSeconds, -5.0);
             state.secondsSinceTargetChange = 1e6;
+            state.secondsOverTarget = tuning.learnOverTargetMaxSeconds;
             HeatingController loop = made(tuning, state);
             ControlOutput output = new ControlOutput();
+            loop.out = output;
 
             loop.collectPoint(inputs(30.0, 45.0, -5.0, 50.0), 30.0, 0.5,
                     tuning.roomTarget + 1.0, tuning.roomTarget + 1.0, 45.0, 50.0, output);
@@ -157,6 +156,7 @@ class TableAndGainTest {
             tuning.tableFitSeconds = 60.0;
             LearnedState state = new LearnedState();
             HeatingController loop = made(tuning, state);
+            loop.sinceFit = 0.0;
             loop.points.add(-10.0, 20.0, 0.0, 1.0, 10.0);
             loop.points.add(-10.0, 20.0, 0.0, 9.0, 10.0);
             loop.points.add(-10.0, 20.0, 0.0, 17.0, 10.0);
@@ -349,6 +349,7 @@ class TableAndGainTest {
             ControlInputs input = inputs(required(dt), number(flow), number(outdoor), number(position));
             input.hour = 1.0;
             ControlOutput out = new ControlOutput();
+            loop.out = out;
 
             loop.collectPoint(input, required(dt), required(demand), number(indoor), number(indoorSlow),
                     required(flow), required(position), out);

@@ -9,6 +9,11 @@ public final class ValveMap {
     public static final int BANDS = 21;       // 21: 0, 5, ... 100 %
     private final double horizonSeconds;
     private final double settleSeconds;
+
+    public double getMinLift() {
+        return minLift;
+    }
+
     private final double minLift;
     private final double minBandSeconds;
 

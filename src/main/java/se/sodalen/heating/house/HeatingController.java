@@ -1,10 +1,6 @@
 package se.sodalen.heating.house;
 
-import se.sodalen.heating.curve.Bin;
-import se.sodalen.heating.curve.Curve;
-import se.sodalen.heating.curve.CurveFit;
-import se.sodalen.heating.curve.PointTable;
-import se.sodalen.heating.curve.Rules;
+import se.sodalen.heating.curve.*;
 import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.estimate.Fit;
 import se.sodalen.heating.forecast.Ensemble;
@@ -1572,30 +1568,238 @@ public class HeatingController {
     }                   // _learn
 
     void calibrateExpectedDelta(ControlInputs inputs, double demand, double indoorSlow, double dt) {
+
+        Double read = state.deltaFilter.value();
+        double weight = inputs.flow != null ? deltaWeight(inputs.flow, indoorSlow) : 0.0;
+        if (inputs.ret == null) {
+            said(LEARN_DELTA, false, "no_return", null);
+        } else if (read == null || state.secondsSettled < tuning.deltaSettleSeconds) {
+            said(LEARN_DELTA, false, "not_settled", null);
+        } else if (Math.abs(indoorSlow - tuning.roomTarget) > tuning.deltaColdGuard) {
+            said(LEARN_DELTA, false, "off_target_delta", null);
+        } else if (weight <= 0.0) {
+            said(LEARN_DELTA, false, "lukewarm", null);
+        } else {
+            double scale = clamp(
+                    read / (tuning.deltaDesign * Math.min(1.2, demand)),
+                    tuning.deltaScaleMin,
+                    tuning.deltaScaleMax
+            );
+
+            state.deltaScale.update(scale, dt * weight);
+            said(LEARN_DELTA, true, "", state.deltaScale.value());
+        }
+
     }                   // _calibrate_expected_delta
 
     Rules tableRules() {
-        return null;
+        return new Rules(
+                tuning.tableRedHours,
+                tuning.tableGreenHours,
+                tuning.tableGreenSpread,
+                3,
+                1
+        );
     }                   // table_rules
 
     List<Bin> tableBins() {
-        return null;
+        return points.bins(tableRules());
     }                   // table_bins
 
     void collectPoint(ControlInputs inputs, double dt, double demand, Double indoor, Double indoorSlow,
                       double flowSetpoint, double position, ControlOutput output) {
+
+        Double outdoor = state.outdoor.value();
+        Gate gate = evidenceGate(inputs, dt, demand, indoorSlow, flowSetpoint, position);
+        String why = gate.why();
+        if (why.isBlank()) {
+            if (indoor == null || outdoor == null) {
+                why = indoor == null ? "no_indoor" : "no_outdoor";
+            } else if (Math.abs(indoorSlow - tuning.roomTarget) > tuning.tableIndoorBand) {
+                why = "off_target";
+            } else if (Math.abs(indoor - indoorSlow) > tuning.tableIndoorTrend) {
+                why = "indoor_drift";
+            } else if (Math.abs(inputs.outdoor - outdoor) > tuning.tableOutdoorTrend) {
+                why = "outdoor_drift";
+            }
+        }
+
+        if (!why.isBlank()) {
+            state.secondsSteady = 0.0;
+            said(LEARN_TABLE, false, why, gate.left());
+            return;
+        }
+
+        state.secondsSteady += dt;
+        if (state.secondsSteady < tuning.tableSteadySeconds) {
+            said(LEARN_TABLE, false, "settling", tuning.tableSteadySeconds - state.secondsSteady);
+            return;
+        }
+
+        double room = tuning.roomTarget;
+        double sensitivity = Curve.indoorSensitivity(
+                outdoor,
+                room,
+                tuning.designOutdoor,
+                effectiveSlope(),
+                curvature(),
+                balance()
+        );
+
+        double need = inputs.flow + sensitivity * (room - indoorSlow) - room;
+        points.add(outdoor, need, inputs.wind, inputs.hour, dt / 3600);
+        out.flags.add("table_point");
+        said(LEARN_TABLE, true, "", points.hoursAt(outdoor, inputs.hour));
+
     }                   // _collect_point
 
     void refreshTableFit(double dt) {
+        sinceFit += dt;
+        if (sinceFit < tuning.tableFitSeconds) {
+            return;
+        }
+
+        sinceFit = 0.0;
+        double room = tuning.roomTarget;
+
+        String distrust = distrust();
+        houseBalance = !distrust.isBlank() ? null : house.balance(room);
+        houseNightBalance = !distrust.isBlank() ? null : house.nightBalance(room);
+        double fitBalance = balance();
+        if (houseBalanceSteers()) {
+            fitBalance = clamp(
+                    houseNightBalance.outdoor(),
+                    room + tuning.balanceShiftMin,
+                    room + tuning.balanceShiftMax
+            );
+        }
+
+        CurveFit fit = Fitting.fitCurve(
+                tableBins(),
+                room,
+                tuning.designOutdoor,
+                fitBalance,
+                tuning.curveSlope,
+                tuning.curveCurvature,
+                tuning.curveBendLimit,
+                Fitting.DEFAULT_PRIOR_WEIGHT,
+                tuning.tableMaxGreenGap
+        );
+
+        tableFit = fit.used() > 0 ? fit : null;
+
+
     }                   // _refresh_table_fit
 
     boolean houseBalanceSteers() {
-        return false;
+        return (
+                tuning.tableBalanceFromHouse
+                        && houseNightBalance != null
+                        && houseNightBalance.error() <= tuning.tableBalanceTrust
+        );
     }                   // _house_balance_steers
 
     void steerTowardTable(double dt) {
+
+        CurveFit fit = tableFit;
+        if (fit == null || !tableSteers() || dt <= 0.0) {
+            return;
+        }
+
+        double days = dt / 86400;
+        double room = tuning.roomTarget;
+        double design = tuning.designOutdoor;
+
+        double number = Curve.evrNumber(effectiveSlope(), room, design);
+        double goal = Curve.evrNumber(fit.slope(), room, design);
+        number = toward(number, goal, tuning.tableNumberPerDay * days);
+        state.slopeTrim = clamp(
+                Curve.evrSlope(number, room, design) - tuning.curveSlope,
+                tuning.slopeMin - tuning.curveSlope,
+                tuning.slopeMax - tuning.curveSlope
+        );
+
+        if (houseBalanceSteers()) {
+            double shift = clamp(
+                    houseNightBalance.outdoor() - room,
+                    tuning.balanceShiftMin,
+                    tuning.balanceShiftMax
+            );
+            state.balanceShift = toward(
+                    state.balanceShift,
+                    shift,
+                    tuning.tableBalancePerDay * days
+            );
+        }
+        if (tuning.curveBendLimit <= 0.0) {
+            state.bend = null;
+        } else if (state.bend != null || fit.curvature() != tuning.curveCurvature) {
+            state.bend = toward(curvature(), fit.curvature(), tuning.tableBendPerDay * days);
+        }
+
     }                   // _steer_toward_table
 
-    void learnGain(ControlInputs inputs, double dt, double flowSetpoint, double position) {
+    void learnGain(ControlInputs inputs, double dt, double flowSetpoint, Double position) {
+
+        if (dt <= 0.0 || inputs.flow == null) {
+            said(LEARN_GAIN, false, "no_flow", null);
+            return;
+        }
+        if (Math.abs(flowSetpoint - inputs.flow) > 1.0) {
+            said(LEARN_GAIN, false, "flow_off", null);
+            return;
+        }
+        if (inputs.boilerFailing) {
+            said(LEARN_GAIN, false, "boiler_failing", null);
+            return;
+        }
+        if (inputs.sweeping || state.secondsSinceSweep < tuning.learnAfterOverrideSeconds) {
+            said(
+                    LEARN_GAIN,
+                    false,
+                    inputs.sweeping ? "sweeping" : "after_sweep",
+                    inputs.sweeping ? null : tuning.learnAfterOverrideSeconds - state.secondsSinceSweep
+            );
+            return;
+        }
+
+        if (state.secondsSinceOff < tuning.learnAfterOverrideSeconds) {
+            if ("off".equals(state.coldAfter)) {
+                said(LEARN_GAIN, false, COLD_WHY.get(state.coldAfter), null);
+            } else {
+                said(LEARN_GAIN, false, "after_off", tuning.learnAfterOverrideSeconds - state.secondsSinceOff);
+            }
+            return;
+        }
+
+        Double measured = inputs.position != null ? inputs.position : position;
+        if (measured == null) {
+            said(LEARN_GAIN, false, "no_position", null);
+            return;
+        }
+
+        if (inputs.boiler != null && inputs.ret != null) {
+            double lift = inputs.boiler - inputs.ret;
+            if (lift < valveMap.getMinLift()) {
+                said(LEARN_GAIN, false, "low_lift", null);
+                return;
+            }
+            Double mapped = valveMap.gainAt(measured, lift);
+            if (mapped == null) {
+                said(LEARN_GAIN, false, "map_unknown", null);
+                return;
+            }
+            said(LEARN_GAIN, true, "", state.processGain);
+            double share = 1.0 - Math.exp(-dt / tuning.gainHorizonSeconds);
+            state.processGain += (clamp(mapped, 0.05, 2.0) - state.processGain) * share;
+            return;
+        }
+
+        said(LEARN_GAIN, true, "", state.processGain);
+        state.gainFit.add(measured, inputs.flow, dt);
+        Fit fit = state.gainFit.fit(tuning.gainMinVariance);
+        if (fit.identifiable() && 0.05 <= fit.slope() && fit.slope() <= 2.0) {
+            state.processGain = fit.slope();
+        }
     }                   // _learn_gain
 }
