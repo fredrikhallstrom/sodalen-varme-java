@@ -1,0 +1,7 @@
+name;tuning;balanceShiftBefore;slopeTrimBefore;bendBefore;fitSlope;fitCurvature;steerable;nightBalance;nightError;dt;houseBalanceSteers;balanceShiftAfter;slopeTrimAfter;bendAfter
+one_day;{};0.0;0.0;;1.2;0.8;true;;;86400.0;false;0.0;0.039948717948717904;
+zero_dt;{};0.0;0.0;;1.2;0.8;true;;;0.0;false;0.0;0.0;
+no_chain;{};0.0;0.0;;1.2;0.8;false;;;86400.0;false;0.0;0.0;
+bend_off;curve_bend_limit=f:0.0;0.0;0.0;1.1;1.2;0.8;true;;;86400.0;false;0.0;0.039948717948717904;
+house_balance;table_balance_from_house=b:True|table_balance_trust=f:2.0;0.0;0.0;;1.2;0.8;true;18.0;1.0;86400.0;true;-0.5;0.039948717948717904;
+house_balance_untrusted;table_balance_from_house=b:True|table_balance_trust=f:0.5;0.0;0.0;;1.2;0.8;true;18.0;1.0;86400.0;false;0.0;0.039948717948717904;

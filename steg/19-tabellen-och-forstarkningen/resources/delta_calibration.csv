@@ -1,0 +1,8 @@
+name;tuning;secondsSettled;deltaRead;indoorSlow;demand;dt;flow;ret;scaleAfter;learning;why;value
+no_return;delta_settle_seconds=f:0.0;5.0;6.0;20.0;0.5;3600.0;45.0;;;False;no_return;
+not_settled;delta_settle_seconds=f:300.0;100.0;;20.0;0.5;30.0;45.0;39.0;;False;not_settled;
+off_target;delta_settle_seconds=f:0.0|delta_cold_guard=f:0.3;1000.0;6.0;20.5;0.5;30.0;45.0;39.0;;False;off_target_delta;
+lukewarm;delta_settle_seconds=f:0.0|delta_min_overtemp=f:10.0|delta_fade=f:0.0;1000.0;6.0;21.0;0.5;30.0;30.0;24.0;;False;lukewarm;
+learn;delta_settle_seconds=f:0.0|delta_min_overtemp=f:10.0|delta_fade=f:0.0|delta_design=f:10.0;1000.0;6.0;21.0;0.5;3600.0;45.0;39.0;1.2;True;;1.2
+clamp_low;delta_settle_seconds=f:0.0|delta_min_overtemp=f:10.0|delta_fade=f:0.0|delta_design=f:10.0|delta_scale_min=f:0.2;1000.0;1.0;21.0;0.5;3600.0;45.0;44.0;0.2;True;;0.2
+clamp_high;delta_settle_seconds=f:0.0|delta_min_overtemp=f:10.0|delta_fade=f:0.0|delta_design=f:1.0|delta_scale_max=f:3.0;1000.0;20.0;21.0;0.5;3600.0;45.0;25.0;3.0;True;;3.0

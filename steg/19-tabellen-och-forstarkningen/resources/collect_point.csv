@@ -1,0 +1,8 @@
+name;tuning;secondsSteadyBefore;outdoorMean;indoor;indoorSlow;dt;demand;flow;position;outdoor;secondsSteadyAfter;learning;why;value;hoursAt;collected
+settling;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;0.0;-5.0;21.0;21.0;30.0;0.5;45.0;50.0;-5.0;30.0;False;settling;30.0;0.0;false
+collected;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;60.0;-5.0;21.0;21.0;30.0;0.5;45.0;50.0;-5.0;90.0;True;;0.008333333333333333;0.008333333333333333;true
+no_indoor;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;0.0;-5.0;;21.0;30.0;0.5;45.0;50.0;-5.0;0.0;False;no_indoor;;0.0;false
+off_target;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;0.0;-5.0;21.0;22.0;30.0;0.5;45.0;50.0;-5.0;0.0;False;off_target;;0.0;false
+indoor_drift;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;0.0;-5.0;21.2;21.0;30.0;0.5;45.0;50.0;-5.0;0.0;False;indoor_drift;;0.0;false
+outdoor_drift;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;0.0;-5.0;21.0;21.0;30.0;0.5;45.0;50.0;-10.0;0.0;False;outdoor_drift;;0.0;false
+low_demand;learn_after_override_seconds=f:0.0|learn_settle_seconds=f:0.0|learn_over_target_max_seconds=f:0.0|table_steady_seconds=f:60.0;0.0;-5.0;21.0;21.0;30.0;0.1;45.0;50.0;-5.0;0.0;False;low_demand;;0.0;false

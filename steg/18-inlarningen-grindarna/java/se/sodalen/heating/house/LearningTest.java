@@ -933,7 +933,7 @@ class LearningTest {
                     required(flowSetpoint), required(position), sunRule);
 
             assertNotNull(got, name + ": evidenceGate svarade null");
-            assertEquals(why, got.why(), name + ": why");
+            assertEquals(why == null ? "" : why, got.why(), name + ": why");
             assertClose(number(left), got.left(), name + ": left");
             assertEquals(bool(gatesOpen), loop.evidenceGatesOpen(input, required(dt), required(demand),
                     number(indoorSlow), required(flowSetpoint), required(position)), name + ": gatesOpen");
@@ -1045,12 +1045,12 @@ class LearningTest {
             LearnerStatus curve = out.learning.get(LEARN_CURVE);
             assertNotNull(curve, name + ": curve status");
             assertEquals(bool(curveLearning), curve.learning(), name + ": curve learning");
-            assertEquals(curveWhy, curve.why(), name + ": curve why");
+            assertEquals(curveWhy == null ? "" : curveWhy, curve.why(), name + ": curve why");
             assertClose(number(curveValue), curve.number(), name + ": curve value");
             LearnerStatus sun = out.learning.get(LEARN_SUN);
             assertNotNull(sun, name + ": sun status");
             assertEquals(bool(sunLearning), sun.learning(), name + ": sun learning");
-            assertEquals(sunWhy, sun.why(), name + ": sun why");
+            assertEquals(sunWhy == null ? "" : sunWhy, sun.why(), name + ": sun why");
             assertClose(number(sunValue), sun.number(), name + ": sun value");
             assertClose(required(balanceShift), state.balanceShift, name + ": balance shift");
             assertClose(required(slopeTrim), state.slopeTrim, name + ": slope trim");

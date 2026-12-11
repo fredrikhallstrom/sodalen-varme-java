@@ -4278,6 +4278,254 @@ def learning_and_gates(core, rng) -> None:
     assert required_exits <= counts.keys(), f"missing learn exits: {required_exits - counts.keys()}"
     print(f"{step}: learn exits " + ", ".join(f"{key} {counts[key]}" for key in counts))
 
+
+def table_and_gain(core, rng) -> None:
+    c, m = core.controller, core.model
+    step = "19-tabellen-och-forstarkningen"
+    Tuning, LearnedState = m.Tuning, m.LearnedState
+
+    def made(tuning_values=None, state_values=None):
+        tuning = Tuning(**(tuning_values or {}))
+        state = LearnedState()
+        for key, value in (state_values or {}).items():
+            setattr(state, key, value)
+        loop = c.HeatingController(tuning, state)
+        loop.out = loop._out = m.ControlOutput()
+        return loop, state
+
+    def inputs(dt=30.0, flow=45.0, outdoor=-5.0, **kwargs):
+        return m.ControlInputs(dt=dt, flow=flow, outdoor=outdoor, **kwargs)
+
+    def point_ops(points):
+        return "|".join(",".join(_num(value) for value in point) for point in points)
+
+    def add_points(loop, points):
+        for outdoor, need, wind, hour, hours in points:
+            loop.points.add(outdoor=outdoor, need=need, wind=wind, hour=hour, hours=hours)
+
+    # --- expected delta calibration ------------------------------------
+    delta_cases = [
+        ("no_return", {}, 5.0, 6.0, 20.0, 0.5, 3600.0, 45.0, None),
+        ("not_settled", {"delta_settle_seconds": 300.0}, 100.0, None, 20.0, 0.5, 30.0, 45.0, 39.0),
+        ("off_target", {"delta_cold_guard": 0.3}, 1000.0, 6.0, 20.5, 0.5, 30.0, 45.0, 39.0),
+        ("lukewarm", {"delta_min_overtemp": 10.0, "delta_fade": 0.0},
+         1000.0, 6.0, 21.0, 0.5, 30.0, 30.0, 24.0),
+        ("learn", {"delta_min_overtemp": 10.0, "delta_fade": 0.0, "delta_design": 10.0},
+         1000.0, 6.0, 21.0, 0.5, 3600.0, 45.0, 39.0),
+        ("clamp_low", {"delta_min_overtemp": 10.0, "delta_fade": 0.0, "delta_design": 10.0,
+                       "delta_scale_min": 0.2},
+         1000.0, 1.0, 21.0, 0.5, 3600.0, 45.0, 44.0),
+        ("clamp_high", {"delta_min_overtemp": 10.0, "delta_fade": 0.0, "delta_design": 1.0,
+                        "delta_scale_max": 3.0},
+         1000.0, 20.0, 21.0, 0.5, 3600.0, 45.0, 25.0),
+    ]
+    rows = []
+    for name, tuning_extra, settled, read, indoor, demand, dt, flow, ret in delta_cases:
+        tuning_values = {"delta_settle_seconds": 0.0, **tuning_extra}
+        loop, state = made(tuning_values)
+        state.seconds_settled = settled
+        state.delta_filter.value = read
+        in_ = inputs(dt=dt, flow=flow, outdoor=-5.0, ret=ret)
+        loop._calibrate_expected_delta(in_, demand, indoor, dt)
+        said = loop.out.learning.get(m.LEARN_DELTA, (False, "missing", None))
+        rows.append([name, _stored2(tuning_values), settled, _num(read), indoor, demand, dt,
+                     flow, _num(ret), state.delta_scale.value, said[0], said[1], _num(said[2])])
+    write(step, "delta_calibration.csv",
+          ["name", "tuning", "secondsSettled", "deltaRead", "indoorSlow", "demand", "dt", "flow",
+           "ret", "scaleAfter", "learning", "why", "value"], rows)
+
+    # --- table rules and bins ------------------------------------------
+    rules_cases = [
+        ("defaults", {}),
+        ("custom", {"table_red_hours": 1.0, "table_green_hours": 12.0, "table_green_spread": 0.8}),
+    ]
+    rows = []
+    for name, tuning_values in rules_cases:
+        loop, _ = made(tuning_values)
+        rules = loop.table_rules()
+        rows.append([name, _stored2(tuning_values), rules.red_hours, rules.green_hours,
+                     rules.green_spread, rules.green_sectors, rules.sector_hours])
+    write(step, "table_rules.csv",
+          ["name", "tuning", "redHours", "greenHours", "greenSpread", "greenSectors", "sectorHours"], rows)
+
+    bin_cases = [
+        ("empty", {}, ()),
+        ("one_red_bin", {}, ((-5.0, 8.0, 0.0, 1.0, 2.0),)),
+        ("mixed_sectors", {}, (
+            (-5.0, 8.0, 1.0, 1.0, 10.0), (-5.5, 10.0, 2.0, 7.0, 8.0),
+            (-4.5, 9.0, 3.0, 13.0, 8.0), (-2.0, 5.0, 0.0, 19.0, 4.0),
+        )),
+        ("custom_green", {"table_red_hours": 1.0, "table_green_hours": 12.0,
+                          "table_green_spread": 0.8}, (
+            (-10.0, 15.0, 0.0, 1.0, 6.0), (-10.5, 15.2, 1.0, 7.0, 6.0),
+            (-9.5, 14.8, 2.0, 13.0, 6.0),
+        )),
+    ]
+    rows = []
+    for name, tuning_values, points in bin_cases:
+        loop, _ = made(tuning_values)
+        add_points(loop, points)
+        encoded = []
+        for item in loop.table_bins():
+            encoded.append(",".join([
+                _num(item.outdoor), _num(item.need), _num(item.hours), _num(item.spread),
+                str(item.sectors), _num(item.wind), _num(item.age), item.status, _num(item.weight),
+            ]))
+        rows.append([name, _stored2(tuning_values), point_ops(points), "|".join(encoded)])
+    write(step, "table_bins.csv", ["name", "tuning", "points", "bins"], rows)
+
+    # --- collecting a steady point ------------------------------------
+    collect_cases = [
+        ("settling", {}, 0.0, -5.0, -5.0, 21.0, 21.0, 30.0, 0.5, 45.0, 50.0),
+        ("collected", {}, 60.0, -5.0, -5.0, 21.0, 21.0, 30.0, 0.5, 45.0, 50.0),
+        ("no_indoor", {}, 0.0, -5.0, -5.0, None, 21.0, 30.0, 0.5, 45.0, 50.0),
+        ("off_target", {}, 0.0, -5.0, -5.0, 21.0, 22.0, 30.0, 0.5, 45.0, 50.0),
+        ("indoor_drift", {}, 0.0, -5.0, -5.0, 21.2, 21.0, 30.0, 0.5, 45.0, 50.0),
+        ("outdoor_drift", {}, 0.0, -5.0, -10.0, 21.0, 21.0, 30.0, 0.5, 45.0, 50.0),
+        ("low_demand", {}, 0.0, -5.0, -5.0, 21.0, 21.0, 30.0, 0.1, 45.0, 50.0),
+    ]
+    rows = []
+    for name, tuning_extra, steady, outdoor_mean, outdoor, indoor, indoor_slow, dt, demand, flow, position in collect_cases:
+        tuning_values = {
+            "learn_after_override_seconds": 0.0,
+            "learn_settle_seconds": 0.0,
+            "learn_over_target_max_seconds": 0.0,
+            "table_steady_seconds": 60.0,
+            **tuning_extra,
+        }
+        loop, state = made(tuning_values, {"seconds_steady": steady})
+        state.outdoor.value = outdoor_mean
+        state.seconds_since_sun = 1e6
+        state.seconds_since_target_change = 1e6
+        in_ = inputs(dt=dt, flow=flow, outdoor=outdoor, position=position, hour=1.0)
+        out = m.ControlOutput()
+        loop._out = out
+        loop._collect_point(in_, dt, demand, indoor, indoor_slow, flow, position, out)
+        said = out.learning.get(m.LEARN_TABLE, (False, "missing", None))
+        rows.append([name, _stored2(tuning_values), steady, _num(outdoor_mean), _num(indoor),
+                     _num(indoor_slow), dt, demand, flow, position, _num(outdoor),
+                     state.seconds_steady, said[0], said[1], _num(said[2]),
+                     _num(loop.points.hours_at(outdoor_mean, 1.0)),
+                     _bool("table_point" in out.flags)])
+    write(step, "collect_point.csv",
+          ["name", "tuning", "secondsSteadyBefore", "outdoorMean", "indoor", "indoorSlow", "dt",
+           "demand", "flow", "position", "outdoor", "secondsSteadyAfter", "learning", "why", "value",
+           "hoursAt", "collected"], rows)
+
+    # --- refresh fit and steer toward the table ------------------------
+    fit_points = tuple(
+        (outdoor, need, 0.0, hour, 8.0)
+        for outdoor, need in (
+            (-16.0, core.curve.supply(-16.0, 21.0, -20.0, 0.9, 0.8, 21.0) - 21.0),
+            (-14.0, core.curve.supply(-14.0, 21.0, -20.0, 0.9, 0.8, 21.0) - 21.0),
+            (-12.0, core.curve.supply(-12.0, 21.0, -20.0, 0.9, 0.8, 21.0) - 21.0),
+        )
+        for hour in (1.0, 7.0, 13.0, 19.0)
+    )
+    refresh_cases = [
+        ("not_due", {"table_fit_seconds": 3600.0}, (), 30.0),
+        ("no_points", {"table_fit_seconds": 60.0}, (), 60.0),
+        ("red_only", {"table_fit_seconds": 60.0}, ((-5.0, 8.0, 0.0, 1.0, 1.0),), 60.0),
+        ("three_green_bins", {"table_fit_seconds": 60.0}, fit_points, 60.0),
+    ]
+    rows = []
+    for name, tuning_values, points, dt in refresh_cases:
+        loop, _ = made(tuning_values)
+        add_points(loop, points)
+        if name == "not_due":
+            loop._since_fit = 0.0
+        loop._refresh_table_fit(dt)
+        fit = loop.table_fit
+        rows.append([name, _stored2(tuning_values), point_ops(points), dt, loop._since_fit,
+                     fit is not None, _num(fit.slope) if fit else "",
+                     _num(fit.balance) if fit else "", _num(fit.curvature) if fit else "",
+                     _num(fit.coldest_green) if fit else "", fit.used if fit else "",
+                     _bool(fit.steerable) if fit else ""])
+    write(step, "refresh_table_fit.csv",
+          ["name", "tuning", "points", "dt", "sinceFit", "hasFit", "slope", "balance",
+           "curvature", "coldestGreen", "used", "steerable"], rows)
+
+    steering_cases = [
+        ("one_day", {}, 0.0, 0.0, None, 1.2, 0.8, True, None, 86400.0),
+        ("zero_dt", {}, 0.0, 0.0, None, 1.2, 0.8, True, None, 0.0),
+        ("no_chain", {}, 0.0, 0.0, None, 1.2, 0.8, False, None, 86400.0),
+        ("bend_off", {"curve_bend_limit": 0.0}, 0.0, 0.0, 1.1, 1.2, 0.8, True, None, 86400.0),
+        ("house_balance", {"table_balance_from_house": True, "table_balance_trust": 2.0},
+         0.0, 0.0, None, 1.2, 0.8, True, (18.0, 1.0), 86400.0),
+        ("house_balance_untrusted", {"table_balance_from_house": True, "table_balance_trust": 0.5},
+         0.0, 0.0, None, 1.2, 0.8, True, (18.0, 1.0), 86400.0),
+    ]
+    rows = []
+    for name, tuning_values, balance_shift, slope_trim, bend, fit_slope, fit_curvature, steerable, night, dt in steering_cases:
+        loop, state = made(tuning_values, {
+            "balance_shift": balance_shift, "slope_trim": slope_trim, "bend": bend,
+        })
+        loop.table_fit = type("Fit", (), {
+            "slope": fit_slope, "curvature": fit_curvature, "steerable": steerable,
+        })()
+        if night is not None:
+            loop.house_night_balance = night
+        steers_house = loop._house_balance_steers()
+        loop._steer_toward_table(dt)
+        rows.append([name, _stored2(tuning_values), balance_shift, slope_trim, _num(bend),
+                     fit_slope, fit_curvature, _bool(steerable),
+                     _num(night[0]) if night else "", _num(night[1]) if night else "",
+                     dt, _bool(steers_house), state.balance_shift, state.slope_trim, _num(state.bend)])
+    write(step, "steer_toward_table.csv",
+          ["name", "tuning", "balanceShiftBefore", "slopeTrimBefore", "bendBefore", "fitSlope",
+           "fitCurvature", "steerable", "nightBalance", "nightError", "dt", "houseBalanceSteers",
+           "balanceShiftAfter", "slopeTrimAfter", "bendAfter"], rows)
+
+    # --- valve gain -----------------------------------------------------
+    gain_cases = [
+        ("no_flow", {}, {}, None, 45.0, 50.0, None, None, False, False, None),
+        ("flow_off", {}, {}, 40.0, 45.0, 50.0, None, None, False, False, None),
+        ("boiler_failing", {}, {}, 45.0, 45.0, 50.0, None, None, True, False, None),
+        ("sweeping", {}, {}, 45.0, 45.0, 50.0, None, None, False, True, None),
+        ("after_sweep", {"learn_after_override_seconds": 100.0},
+         {"seconds_since_sweep": 50.0}, 45.0, 45.0, 50.0, None, None, False, False, None),
+        ("cold_after_off", {"learn_after_override_seconds": 100.0},
+         {"seconds_since_off": 50.0, "cold_after": "off"}, 45.0, 45.0, 50.0, None, None, False, False, None),
+        ("after_off", {"learn_after_override_seconds": 100.0},
+         {"seconds_since_off": 50.0}, 45.0, 45.0, 50.0, None, None, False, False, None),
+        ("no_position", {}, {}, 45.0, 45.0, None, None, None, False, False, None),
+        ("low_lift", {}, {}, 45.0, 45.0, 50.0, 40.0, 30.0, False, False, None),
+        ("map_unknown", {}, {}, 45.0, 45.0, 50.0, 70.0, 30.0, False, False, None),
+        ("map_known", {}, {}, 45.0, 45.0, 25.0, 70.0, 30.0, False, False, "known"),
+        ("regression_not_identifiable", {"gain_min_variance": 9.0}, {}, 45.0, 45.0, 50.0,
+         None, None, False, False, None),
+        ("regression_learns", {"gain_min_variance": 1.0}, {}, 45.0, 45.0, 50.0,
+         None, None, False, False, "regression"),
+    ]
+    rows = []
+    for name, tuning_extra, state_extra, flow, flow_setpoint, position, boiler, ret, failing, sweeping, setup in gain_cases:
+        tuning_values = {"learn_after_override_seconds": 0.0, **tuning_extra}
+        state_values = {"seconds_since_sweep": 1e6, "seconds_since_off": 1e6, **state_extra}
+        loop, state = made(tuning_values, state_values)
+        if setup == "known":
+            loop.valve_map.min_band_seconds = 1800.0
+            loop.valve_map.settle_seconds = 300.0
+            for measured in (20.0, 25.0, 30.0):
+                sample_flow = 30.0 + measured * 0.02 * 40.0
+                loop.valve_map.observe(measured, sample_flow, 30.0, 70.0, 30.0)
+                for _ in range(79):
+                    loop.valve_map.observe(measured, sample_flow, 30.0, 70.0, 30.0)
+        if setup == "regression":
+            for measured, supply in ((10.0, 30.0), (50.0, 50.0), (90.0, 70.0)):
+                state.gain_fit.add(measured, supply, 3600.0)
+        in_ = inputs(dt=3600.0, flow=flow, outdoor=-5.0, position=position,
+                     boiler=boiler, ret=ret, boiler_failing=failing, sweeping=sweeping)
+        loop._learn_gain(in_, 3600.0, flow_setpoint, position)
+        said = loop.out.learning.get(m.LEARN_GAIN, (False, "missing", None))
+        rows.append([name, _stored2(tuning_values), _stored2(state_values), _num(flow), flow_setpoint,
+                     _num(position), _num(boiler), _num(ret), _bool(failing), _bool(sweeping), setup or "",
+                     _stored2(state.gain_fit.as_dict()), state.process_gain, said[0], said[1], _num(said[2])])
+    write(step, "learn_gain.csv",
+          ["name", "tuning", "stateBefore", "flow", "flowSetpoint", "position", "boiler", "ret",
+           "boilerFailing", "sweeping", "setup", "gainFitAfter", "processGain", "learning", "why", "value"],
+          rows)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -4303,6 +4551,7 @@ def main() -> int:
     rollout(core, rng)
     inner_loop_and_command(core, rng)
     learning_and_gates(core, rng)
+    table_and_gain(core, rng)
     for step, *modules in (("01-tider", "durations"), ("02-pid", "pid"), ("03-kurvan", "curve"),
                            ("04-ventilkartan", "valvemap"), ("05-kurvtabellen", "points"),
                            ("06-skattarna", "estimators"), ("07-husmodellen", "thermal"),
@@ -4315,7 +4564,8 @@ def main() -> int:
                            ("16-utrullningen", "controller"),
                            # Nytt i originalet läggs i det steg som pågår, inte i äldre steg.
                            ("17-inre-loopen-ventilkommandot", "controller", "texts", "standin"),
-                           ("18-inlarningen-grindarna", "controller")):
+                           ("18-inlarningen-grindarna", "controller"),
+                           ("19-tabellen-och-forstarkningen", "controller")):
         for module in modules:
             copy_source(heating, step, module)
     return 0

@@ -1,8 +1,10 @@
 package se.sodalen.heating.house;
 
+import se.sodalen.heating.curve.Bin;
 import se.sodalen.heating.curve.Curve;
 import se.sodalen.heating.curve.CurveFit;
 import se.sodalen.heating.curve.PointTable;
+import se.sodalen.heating.curve.Rules;
 import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.estimate.Fit;
 import se.sodalen.heating.forecast.Ensemble;
@@ -1570,5 +1572,30 @@ public class HeatingController {
     }                   // _learn
 
     void calibrateExpectedDelta(ControlInputs inputs, double demand, double indoorSlow, double dt) {
-    }                   // steg 19
+    }                   // _calibrate_expected_delta
+
+    Rules tableRules() {
+        return null;
+    }                   // table_rules
+
+    List<Bin> tableBins() {
+        return null;
+    }                   // table_bins
+
+    void collectPoint(ControlInputs inputs, double dt, double demand, Double indoor, Double indoorSlow,
+                      double flowSetpoint, double position, ControlOutput output) {
+    }                   // _collect_point
+
+    void refreshTableFit(double dt) {
+    }                   // _refresh_table_fit
+
+    boolean houseBalanceSteers() {
+        return false;
+    }                   // _house_balance_steers
+
+    void steerTowardTable(double dt) {
+    }                   // _steer_toward_table
+
+    void learnGain(ControlInputs inputs, double dt, double flowSetpoint, double position) {
+    }                   // _learn_gain
 }

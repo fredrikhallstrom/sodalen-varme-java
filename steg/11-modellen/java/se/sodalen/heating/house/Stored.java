@@ -58,13 +58,15 @@ public final class Stored {
         return text == null || text.isEmpty() ? null : Integer.valueOf(text);
     }
 
-    /** Strictly "true" or "false"; anything else, empty included, is a broken file. */
+    /** A Python bool written lowercase or by csv.writer as True/False; empty is a broken file. */
     public static boolean bool(String text) {
-        return switch (text == null ? "" : text) {
-            case "true" -> true;
-            case "false" -> false;
-            default -> fail("not a boolean in the answer file: " + text);
-        };
+        if ("true".equalsIgnoreCase(text)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(text)) {
+            return false;
+        }
+        return fail("not a boolean in the answer file: " + text);
     }
 
     /** Empty for None, so null; otherwise strictly "true" or "false". */
