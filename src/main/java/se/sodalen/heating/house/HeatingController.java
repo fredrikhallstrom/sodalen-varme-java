@@ -13,6 +13,7 @@ import se.sodalen.heating.valve.ValveMap;
 import java.util.*;
 
 import static se.sodalen.heating.house.Model.*;
+import static se.sodalen.heating.house.Texts.*;
 import static se.sodalen.heating.house.Thermal.radiatorExcess;
 import static se.sodalen.heating.house.Thermal.solarIndex;
 import static se.sodalen.heating.pid.Pid.bumplessIntegral;
@@ -1804,6 +1805,179 @@ public class HeatingController {
     }                   // _learn_gain
 
     ControlOutput step(ControlInputs inputs) {
-        return null;
+        out = new ControlOutput();
+        double dt = Math.clamp(inputs.dt, 0.0, 24.0 * 3600.0);
+        double controlDt = Math.min(dt, 4.0 * tuning.cycleSeconds);
+
+        Outdoors outdoors = outdoor(inputs, dt, out);
+        Indoors indoors = indoor(inputs, dt, out);
+        timers(inputs, dt, out);
+
+        state.levelFit.fade(dt);
+
+        double demandTemp = Math.max(0.0, tuning.roomTarget - outdoors.filtered());
+        double demand = demandTemp / tuning.designSpan();
+
+        double curveOutdoor = curveOutdoor(inputs.outdoor, outdoors.filtered());
+        CurvePoint curvePoint = curve(curveOutdoor);
+
+        double roomTrim = 0.0;
+
+        if (indoors.fused() != null) {
+            double gain = tuning.roomGain;
+            if (state.recovering) {
+                double band = tuning.coastComfortBand;
+                double share = band <= 0.0 ? 1.0 : clamp(tuning.roomTarget - indoors.fused() / band, 0.0, 1.0);
+                gain *= 1.0 + (tuning.coastRecoveryGain - 1.0) * share;
+            }
+            roomTrim = clamp(
+                    gain * (tuning.roomTarget - indoors.fused()),
+                    -tuning.roomErrorLimit,
+                    tuning.roomErrorLimit
+            );
+        }
+
+        double overrideTrim = inputs.overrideActive ? -tuning.overrideLowering : 0.0;
+        Delta delta = delta(
+                inputs,
+                indoors.fused(),
+                demand,
+                out,
+                dt,
+                curvePoint.flow() + roomTrim + overrideTrim,
+                indoors.slow()
+        );
+
+        double flowSetpoint = tuning.clampFlow(curvePoint.flow() + roomTrim + overrideTrim + delta.trim());
+
+        observeHouse(inputs, indoors.fused(), delta.delta(), dt);
+        String emergency = EMERGENCY_KINDS.contains(inputs.emergency) ? inputs.emergency : "";
+        String mode;
+        if (!emergency.isBlank()) {
+            mode = MODE_EMERGENCY;
+            state.coasting = false;
+            if (EMERGENCY_FLOW.equals(emergency)) {
+                flowSetpoint = tuning.clampFlow(tuning.emergencyFlow);
+            }
+        } else {
+            mode = mode(inputs, outdoors.summer(), indoors.fused());
+            mode = coast(inputs, indoors.fused(), mode, out);
+        }
+
+        watchRadiators(mode, indoors.fused(), delta.delta(), delta.expected(), dt, out, inputs.sweeping);
+        if (MODE_COAST.equals(mode)) {
+            state.secondsSinceCoast = 0.0;
+            state.secondsLearningHold = 0.0;
+            state.learningHoldCell = null;
+            state.recovering = true;
+        } else if (!MODE_HEATING.equals(mode) || (indoors.fused() != null && indoors.fused() >= tuning.roomTarget)) {
+            state.recovering = false;
+        }
+
+        if (MODE_WARM.equals(mode)) {
+            state.secondsWarm += dt;
+        } else if (MODE_HEATING.equals(mode)) {
+            state.secondsWarm = Math.max(
+                    0.0,
+                    state.secondsWarm - dt * tuning.learnWarmTrapDecay
+            );
+        }
+
+        out.boilerOverheated = boilerOverheated(inputs.boiler);
+        boolean heatSource = heatSource(mode, dt, inputs.hotWater, out, inputs.sweeping);
+        String innerMode = innerMode(inputs, mode, emergency);
+        Double cap = MODE_HEATING.equals(innerMode) ? coldBoilerCap(inputs) : null;
+        Inner inner = innerLoop(
+                inputs,
+                innerMode,
+                flowSetpoint,
+                controlDt,
+                cap
+        );
+        out.coldBoilerCap = cap;
+        if (cap != null && inner.position() >= cap - 0.01) {
+            out.flags.add("cold_boiler");
+        }
+
+        if (!MODE_HEATING.equals(mode)) {
+            String why = inputs.sweeping ? "sweeping" : String.format("mode:%s", mode);
+            List<String> keys = List.of(LEARN_CURVE, LEARN_SUN, LEARN_TABLE, LEARN_DELTA, LEARN_GAIN);
+
+            for (String key : keys) {
+                said(key, false, why, null);
+            }
+        }
+
+        if (MODE_HEATING.equals(mode)) {
+            learn(
+                    inputs,
+                    dt,
+                    demand,
+                    indoors.slow(),
+                    flowSetpoint,
+                    inner.position()
+            );
+
+            learnGain(inputs, dt, flowSetpoint, inner.position());
+            collectPoint(
+                    inputs,
+                    dt,
+                    demand,
+                    indoors.fused(),
+                    indoors.slow(),
+                    flowSetpoint,
+                    inner.position(),
+                    out
+            );
+        } else {
+            state.secondsSteady = 0.0;
+        }
+        points.fade(dt / 3600.0, tuning.tableHalfLifeDays * 24.0);
+        refreshTableFit(dt);
+        steerTowardTable(dt);
+
+        shadowValveMap(inputs, mode, flowSetpoint, dt, out);
+
+        Double command = command(inner.position(), inputs.position, dt, out);
+
+        out.position = state.position;
+        out.commandPosition = command;
+
+        out.flowSetpoint = (MODES_STOPPED.contains(mode) || EMERGENCY_VALVE.equals(emergency) ? null : flowSetpoint);
+        state.lastFlowSetpoint = out.flowSetpoint;
+        out.failsafeFlow = (out.flowSetpoint != null ? out.flowSetpoint : tuning.clampFlow(curvePoint.flow()));
+
+        coldUntilTarget(mode, inputs, indoors.fused(), indoors.slow(), dt, out);
+        if (MODES_STOPPED.contains(mode)) {
+            state.secondsSinceStop = 0.0;
+        } else {
+            state.secondsSinceStop += dt;
+        }
+        out.flowError = inner.error();
+        out.curveFlow = curvePoint.flow();
+        out.roomTrim = roomTrim;
+        out.overrideTrim = overrideTrim;
+        out.deltaTrim = delta.trim();
+        out.indoorFused = indoors.fused();
+        out.indoorSlow = indoors.slow();
+        out.outdoorFiltered = outdoors.filtered();
+        out.curveOutdoor = curveOutdoor;
+        out.outdoorSummer = outdoors.summer();
+        out.delta = delta.delta();
+        out.deltaExpected = delta.expected();
+        out.demand = demand;
+        out.effectiveSlope = effectiveSlope();
+        out.effectiveKp = inner.kp();
+        out.mode = mode;
+        if (inputs.sweeping) {
+            out.reason = SWEEP_REASON;
+        } else if (!emergency.isBlank()) {
+            out.reason = emergencyReason(emergency, tuning.emergencyPosition, tuning.clampFlow(tuning.emergencyFlow));
+        } else {
+            out.reason = MODE_REASONS.getOrDefault(mode, "");
+        }
+        out.heatSource = heatSource;
+
+        return out;
     }                   // step
 }
