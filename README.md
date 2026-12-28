@@ -98,8 +98,8 @@ höjer du siffran, och då kommer nästa stegs tester med. Varje stegmapp har:
 | 15 | Regulatorn: läget och värmekällan | `controller.py` | tester klara |
 | 16 | Regulatorn: utrullningen | `controller.py` | tester klara |
 | 17 | Regulatorn: inre loopen och ventilkommandot | `controller.py` | tester klara |
-| 18 | Regulatorn: inlärningen och dess grindar | `controller.py` | |
-| 19 | Regulatorn: tabellen och förstärkningen | `controller.py` | |
+| 18 | Regulatorn: inlärningen och dess grindar | `controller.py` | tester klara |
+| 19 | Regulatorn: tabellen och förstärkningen | `controller.py` | tester klara |
 | 20 | Regulatorn: hela cykeln, sluten slinga och persistens | `controller.py` | tester klara |
 | 21 | Skuggläge: tjänst på sodalenservern som jämför med HA live. REST genomgående (mot HA och i tjänstens eget API), WebSocket för liveuppdatering medan appen är öppen | | tester klara |
 | 22 | Snabbkurs i Swift och SwiftUI, utifrån Java: typer och optionals, struct mot class, async/await, hur en vy ritas om, URLSession och WebSocket | | |
