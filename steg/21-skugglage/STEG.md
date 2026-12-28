@@ -71,11 +71,37 @@ Båda transporterna skickar samma JSON för en snapshot. JSON har
 är `java - reference`. Det finns ingen tolerans eller godkändgräns i detta
 steg.
 
-Tjänsten pollar HA var femte sekund, men stegar bara en ny cykel. En snapshot
-som är äldre än 90 sekunder visas som `stale`. HA-token stannar i tjänsten;
+Tjänsten pollar HA var femte sekund, men stegar bara en ny cykel: ett nytt
+`cycleId`, eller en ny `sourceInstanceId`. Samma cykel en gång till ger samma
+uträkning och är fortfarande `fresh`. Status följer dessa regler:
+
+| Status | När |
+|---|---|
+| `fresh` | cykeln är högst 90 sekunder gammal (`sampledAt` mot klockan) |
+| `stale` | cykeln är äldre än 90 sekunder, också när den hämtas igen |
+| `unavailable` | källan kastade `IOException`; de senaste värdena står kvar och `error` är felets text |
+| `error` | cykeln går inte att räkna, till exempel okänd `schemaVersion`; `java` är `null` och `error` säger varför |
+
+`ShadowService` har en konstruktor till, som tar en `java.time.Clock`. Fråga
+den med `clock.instant()`, aldrig `Instant.now()`: testerna ställer klockan
+själva. Den korta konstruktorn tar datorns klocka. HA-token stannar i tjänsten;
 den lämnas aldrig till appen. HTTP-servern binder till loopback och ska
 endast nås genom en autentiserad reverse proxy. REST och WebSocket ska ha
 samma åtkomstskydd.
+
+## Det här steget återställer bara `learned`
+
+Ur `stateBefore` finns i dag bara `LearnedState.fromDict` i Java.
+`HouseModel`, `Ensemble`, `ValveMap` och `PointTable` har inget sätt att läsa
+Pythonens sparade tillstånd, och `since_fit`, `starved` och `burner_lead` är
+paketprivata i regulatorn. Testerna kräver därför bara `learned`. Resten
+behövs innan skuggläget jämförs med huset, och får egna tester.
+
+`HeatingController.step` är paketprivat sedan steg 20. `shadow` är ett annat
+paket, så gör den `public`.
+
+`HomeAssistantClient.fetch()` kastar `IOException` när HA svarar något annat
+än 200.
 
 ## Java-typer
 

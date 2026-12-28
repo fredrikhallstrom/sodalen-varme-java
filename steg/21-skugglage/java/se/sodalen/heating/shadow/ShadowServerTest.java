@@ -43,6 +43,9 @@ class ShadowServerTest {
             assertEquals(200, response.statusCode());
             assertTrue(response.body().contains("\"cycleId\":7"));
             assertTrue(response.body().contains("\"schemaVersion\":1"));
+            assertTrue(response.body().contains("\"sampledAt\":\"2026-12-11T20:30:00Z\""),
+                    "tiden som text, inte som ett tal: " + response.body());
+            assertTrue(response.body().contains("\"error\":null"), "det som saknas är null, inte borta");
         }
     }
 

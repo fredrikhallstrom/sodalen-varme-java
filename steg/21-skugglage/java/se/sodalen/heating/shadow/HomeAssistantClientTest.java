@@ -1,11 +1,14 @@
 package se.sodalen.heating.shadow;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -55,6 +58,30 @@ class HomeAssistantClientTest {
             assertEquals("return_response", query.get());
             assertEquals("{\"name\":\"Huset\"}", requestBody.get());
             assertEquals(42, cycle.cycleId());
+            assertEquals("python-test", cycle.sourceInstanceId());
+            assertEquals(Instant.parse("2026-12-11T20:30:00Z"), cycle.sampledAt());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    @DisplayName("Ett nej från HA blir ett IOException, inte en tom cykel")
+    void aRefusalIsAnError() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = "{\"message\":\"nej\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(401, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            URI baseUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            HomeAssistantClient client = new HomeAssistantClient(baseUri, "wrong-token", "Huset");
+
+            assertThrows(IOException.class, client::fetch);
         } finally {
             server.stop(0);
         }
