@@ -1804,7 +1804,7 @@ public class HeatingController {
         }
     }                   // _learn_gain
 
-    ControlOutput step(ControlInputs inputs) {
+    public ControlOutput step(ControlInputs inputs) {
         out = new ControlOutput();
         double dt = Math.clamp(inputs.dt, 0.0, 24.0 * 3600.0);
         double controlDt = Math.min(dt, 4.0 * tuning.cycleSeconds);
