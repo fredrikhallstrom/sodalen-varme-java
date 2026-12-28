@@ -1825,9 +1825,9 @@ public class HeatingController {
 
         if (indoors.fused() != null) {
             double gain = tuning.roomGain;
-            if (state.recovering) {
+            if (state.recovering && indoors.fused() < tuning.roomTarget) {
                 double band = tuning.coastComfortBand;
-                double share = band <= 0.0 ? 1.0 : clamp(tuning.roomTarget - indoors.fused() / band, 0.0, 1.0);
+                double share = band <= 0.0 ? 1.0 : clamp((tuning.roomTarget - indoors.fused()) / band, 0.0, 1.0);
                 gain *= 1.0 + (tuning.coastRecoveryGain - 1.0) * share;
             }
             roomTrim = clamp(
@@ -1966,7 +1966,7 @@ public class HeatingController {
         out.delta = delta.delta();
         out.deltaExpected = delta.expected();
         out.demand = demand;
-        out.effectiveSlope = effectiveSlope();
+        out.effectiveSlope = curvePoint.slope();
         out.effectiveKp = inner.kp();
         out.mode = mode;
         if (inputs.sweeping) {
