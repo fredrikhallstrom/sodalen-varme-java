@@ -168,5 +168,7 @@ public final class PointTable {
         return cell != null ? cell.weight() : 0.0;
     }
 
-
+    public static PointTable fromDict(Map<String, ?> data) {
+        return null;
+    }                   // {"-4:2": {cell}}: nyckeln är fack:dygnsdel; en tom karta ger en tom tabell
 }

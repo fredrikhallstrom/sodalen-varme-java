@@ -157,11 +157,9 @@ efteråt. Därmed får Java exakt samma mätningar, tuning och lärt tillstånd,
   "stateBefore": {
     "learned": {},
     "house": {},
-    "forecast": {},
     "valve_map": {},
     "points": {},
     "runtime": {
-      "since_fit": 3600.0,
       "starved": false,
       "burner_lead": 1800.0
     }
@@ -175,10 +173,11 @@ fält och serialiseringsformat. `sourceInstanceId` skiljer omstartade HA-
 processer åt; `cycleId` ökar inom en process. Endast den senaste cykeln
 behöver ligga i minnet: Java återställer `stateBefore` och spelar om just
 den cykeln, i stället för att försöka komma ikapp med gamla cykler.
-`stateBefore.runtime.since_fit` kan vara `null` när Pythonens värde är
-oändlighet; Java återställer då motsvarande oändliga startvärde. Runtime
-innehåller även `starved`, `burner_lead`, `house_balance` och
-`house_night_balance`.
+`runtime` är det i regulatorn som inte sparas i `learned`: om
+radiatorvarningen är uppe och brännarens framförhållning.
+
+`inputs.forecast` är en lista av par, `[timmar framåt, väder]`, och varje
+givare i `inputs.indoor` har alla sina fält. Steg 22 visar formatet i detalj.
 
 HA-token stannar i tjänsten och lämnas aldrig till appen. Servern ska bara
 nås genom en autentiserad reverse proxy, med samma skydd för REST och
@@ -186,11 +185,8 @@ WebSocket.
 
 ## Kvar till senare
 
-- **Resten av `stateBefore`.** Bara `LearnedState` kan läsa Pythons sparade
-  tillstånd i Java. `HouseModel`, `Ensemble`, `ValveMap` och `PointTable` kan
-  det inte än, och `since_fit`, `starved` och `burner_lead` är paketprivata i
-  regulatorn. Testerna kräver därför bara `learned`. Resten behövs innan
-  jämförelsen med huset betyder något, och får egna tester.
+- **Resten av `stateBefore`** läses in i steg 22. Testerna här kräver bara
+  `learned`.
 - **HA-tjänsten** `get_shadow_cycle` finns inte i Pythonintegrationen än.
   Testerna använder localhost och påhittade cykler; inget anropar huset.
 - **En `main`** som kopplar ihop de tre delarna.

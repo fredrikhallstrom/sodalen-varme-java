@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import json
 import math
 import random
 import shutil
@@ -4838,6 +4839,201 @@ def cycle_runs(core, rng) -> None:
            "effectiveKp", "heatSource", "coldBoilerCap", "flags", "degraded", "learning"], rows)
 
 
+def whole_state(core) -> None:
+    """Steg 22: hela cykler så som Home Assistant skickar dem (kontraktet i steg 21), med allt sparat
+    tillstånd. Påhittade hus går i sluten slinga i tio dygn, så att husmodellen och ventilkartan har lärt
+    sig något. pythonOutput är svaret från en Pythonregulator som själv byggts upp ur cykelns JSON.
+    Funktionen kräver att den svarar som originalet, alltså att kontraktet räcker, och att varje del i
+    needed ändrar svaret i minst en cykel. Eget frö, så att den går att köra för sig."""
+    rng = random.Random(22)
+    m, th = core.model, core.thermal
+    step = "22-hela-tillstandet"
+    compared = ("mode", "reason", "indoor_fused", "outdoor_filtered", "flow_setpoint", "position", "curve_flow",
+                "room_trim", "override_trim", "delta_trim", "delta", "delta_expected", "demand", "effective_slope",
+                "effective_kp", "heat_source", "flags", "degraded")
+
+    def state_of(loop) -> dict:
+        return {
+            "learned": loop.state.as_dict(),
+            "house": loop.house.as_dict(),
+            "valve_map": loop.valve_map.as_dict(),
+            "points": loop.points.as_dict(),
+            "runtime": {
+                "starved": loop._starved,
+                "burner_lead": loop.burner_lead_seconds(),
+            },
+        }
+
+    def restored(tuning, state):
+        tuning = m.tuning_from_dict(tuning)
+        loop = core.controller.HeatingController(
+            tuning, m.LearnedState.from_dict(state.get("learned"), tuning),
+            house=th.HouseModel.from_dict(state.get("house"), tuning.thermal_horizon_seconds),
+            valve_map=core.valvemap.ValveMap.from_dict(state.get("valve_map")),
+            points=core.points.PointTable.from_dict(state.get("points")))
+        runtime = state.get("runtime", {})
+        loop._starved = runtime.get("starved", False)
+        loop.burner_lead_seconds(runtime.get("burner_lead"))
+        return loop
+
+    def read_inputs(values):
+        values = dict(values)
+        values["indoor"] = [m.SensorReading(**one) for one in values.get("indoor", [])]
+        values["forecast"] = [(hours, th.Conditions(**one)) for hours, one in values.get("forecast", [])]
+        return m.ControlInputs(**values)
+
+    def answer(cycle) -> dict:
+        out = dataclasses.asdict(restored(cycle["tuning"], cycle["stateBefore"]).step(read_inputs(cycle["inputs"])))
+        return {key: out[key] for key in compared}
+
+    def differs(a, b, close=1e-6) -> bool:
+        return any(abs(a[k] - b[k]) > close if isinstance(a[k], float) and isinstance(b[k], float) else a[k] != b[k]
+                   for k in compared)
+
+    def without(cycle, *path):
+        """Cykeln utan en del; bara vägen dit kopieras."""
+        return {key: value if key != path[0] else without(value, *path[1:]) for key, value in cycle.items()
+                if key != path[0] or len(path) > 1}
+
+    def plain_sensors(cycle, key):
+        indoor = [without(one, key) for one in cycle["inputs"]["indoor"]]
+        return {**cycle, "inputs": {**cycle["inputs"], "indoor": indoor}}
+
+    def plain_forecast(cycle, key):
+        ahead = [[hours, without(one, key)] for hours, one in cycle["inputs"]["forecast"]]
+        return {**cycle, "inputs": {**cycle["inputs"], "forecast": ahead}}
+
+    parts = [("stateBefore", key) for key in ("learned", "house", "valve_map", "points")]
+    parts += [("stateBefore", "runtime", key) for key in ("starved", "burner_lead")]
+    parts += [("inputs", key) for key in (
+        "flow", "ret", "outdoor", "indoor", "override_active", "heating_enabled", "hot_water", "forecast",
+        "boiler", "boiler_limit", "sweeping", "emergency")]
+    sensor_keys = ("role", "weight", "offset", "stratification", "active")
+    forecast_keys = ("wind", "sun")
+    needed = [".".join(path) for path in parts]
+    needed += ["indoor." + key for key in sensor_keys] + ["forecast." + key for key in forecast_keys]
+
+    def bites(cycle) -> list:
+        right = cycle["pythonOutput"]
+        hit = [".".join(path) for path in parts if differs(right, answer(without(cycle, *path)))]
+        hit += ["indoor." + key for key in sensor_keys if differs(right, answer(plain_sensors(cycle, key)))]
+        return hit + ["forecast." + key for key in forecast_keys
+                      if differs(right, answer(plain_forecast(cycle, key)))]
+
+    chosen, counts = [], {}
+
+    def choose(cycle) -> None:
+        """Tar med cykeln om den visar något som färre än fem redan visar."""
+        shows = bites(cycle) + [cycle["pythonOutput"]["mode"]]
+        if any(counts.get(key, 0) < 5 for key in shows):
+            chosen.append({**cycle, "shows": [key.removeprefix("stateBefore.").removeprefix("inputs.") for key in shows]})
+            for key in shows:
+                counts[key] = counts.get(key, 0) + 1
+
+    for number in range(4):
+        tuning_dict = dataclasses.asdict(m.Tuning(
+            curve_slope=round(rng.uniform(0.7, 1.2), 2), table_learning=number % 2 == 0, table_green_hours=6.0,
+            learn_after_override_seconds=1800.0, learn_settle_seconds=1200.0, table_steady_seconds=1200.0,
+            table_balance_from_house=number % 4 < 2, table_balance_trust=6.0,
+            coast_learning_hold_seconds=7200.0 if number < 3 else 0.0, valve_map_gain=number % 3 != 0,
+            heat_source_off_when_idle=True, starved_min_hours=6.0, starved_share=0.3))
+        tuning = m.tuning_from_dict(tuning_dict)
+        loop = core.controller.HeatingController(tuning, m.LearnedState(seconds_since_target_change=1e6))
+        loop.burner_lead_seconds(rng.choice([300.0, 3600.0]))
+        if number < 2:  # ett hus som redan mätt klart får sänka utan att vänta på tabellen
+            for outdoor in range(-20, 20, 2):
+                for hour in (1.0, 7.0, 13.0, 19.0):
+                    loop.points.add(outdoor=outdoor + 0.5, need=20.0 - outdoor * 0.8, wind=3.0, hour=hour, hours=9.0)
+        dt, mild = 600.0, rng.uniform(-6.0, 9.0)
+        indoor, flow, position, boiler = 21.0, 38.0, 30.0, 70.0
+        loss, heat = rng.uniform(0.008, 0.014), rng.uniform(0.04, 0.06)
+        by_sunlight = number % 2 == 0
+
+        def sky(hour_total):
+            hour = hour_total % 24.0
+            up = max(0.0, math.sin(math.pi * (hour - 7.0) / 10.0)) if 7.0 < hour < 17.0 else 0.0
+            clouds = 50.0 + 50.0 * math.sin(hour_total / 31.0)
+            return th.Conditions(
+                outdoor=round(mild + 3.0 * math.sin(math.pi * (hour - 9.0) / 12.0) + 6.0 * math.sin(hour_total / 40.0), 1),
+                wind=round(4.0 + 4.0 * math.sin(hour_total / 13.0), 1), bearing=round(hour_total * 7.0 % 360.0, 0),
+                sun=round(up * (1.0 - 0.75 * clouds / 100.0) * 0.5, 3), hour=round(hour, 2)), up, clouds
+
+        for index in range(1440):
+            total = index * dt / 3600.0
+            now, up, clouds = sky(total)
+            delta = max(0.5, (flow - 24.0) * rng.uniform(0.21, 0.23))
+            supply = flow - delta + (boiler - flow + delta) * position / 100.0
+            flow += (supply - flow) * 0.9
+            indoor += dt / 3600.0 * (heat * delta - loss * (indoor - now.outdoor) * (1.0 + 0.04 * now.wind)
+                                     + 0.4 * now.sun + 0.03)
+            boiler = 70.0 if loop.state.coasting is False else max(40.0, boiler - 0.5)
+            values = {
+                "dt": dt, "flow": round(flow, 1), "ret": round(flow - delta, 1), "outdoor": now.outdoor,
+                "indoor": [
+                    dataclasses.asdict(m.SensorReading("hall", round(indoor, 2), m.ROLE_ROOM, 2.0)),
+                    dataclasses.asdict(m.SensorReading("vind", round(indoor + 0.9 + 0.01 * (flow - 21.0), 2),
+                                                       m.ROLE_ROOM, 1.0, offset=-0.9, stratification=0.01)),
+                    dataclasses.asdict(m.SensorReading("sol", round(indoor + 1.5 * (now.sun > 0.0), 2), m.ROLE_SOLAR, 0.5)),
+                    dataclasses.asdict(m.SensorReading("gäst", 17.0, m.ROLE_ROOM, 1.0, active=False)),
+                ],
+                "override_active": False, "position": round(position, 1), "target_changed": False,
+                "heating_enabled": True, "hot_water": False, "wind": now.wind, "wind_bearing": now.bearing,
+                "sun_elevation": round(up * 25.0, 1), "cloud": round(clouds, 0),
+                "sunlight": now.sun if by_sunlight else None, "hour": now.hour,
+                "forecast": [[float(ahead), dataclasses.asdict(sky(total + ahead)[0])] for ahead in range(13)],
+                "boiler": round(boiler, 1), "boiler_failing": False, "boiler_limit": 45.0, "sweeping": False,
+                "emergency": "", "since_failsafe": None,
+            }
+            if rng.random() < 0.06:
+                values |= rng.choice([
+                    {"override_active": True}, {"target_changed": True}, {"heating_enabled": False},
+                    {"hot_water": True, "heating_enabled": False}, {"boiler_failing": True}, {"boiler": 46.5},
+                    {"sweeping": True}, {"emergency": m.EMERGENCY_VALVE}, {"emergency": m.EMERGENCY_FLOW},
+                    {"since_failsafe": 120.0}, {"flow": None, "ret": None}, {"outdoor": None}, {"position": None}])
+            cycle = {
+                "schemaVersion": 1, "sourceInstanceId": f"hus-{number}", "cycleId": index + 1,
+                "sampledAt": "2026-12-28T18:00:00Z", "tuning": tuning_dict, "inputs": values,
+                "stateBefore": state_of(loop)}
+            coasting = loop.state.coasting
+            out = loop.step(read_inputs(values))
+            if out.command_position is not None:
+                position = out.command_position
+            event = any(values[key] for key in ("override_active", "sweeping", "emergency", "hot_water")) \
+                or not values["heating_enabled"] 
+            starts = out.mode == "coast" and not coasting or values["boiler"] == 46.5
+            if index < 20 or rng.random() > (1.0 if starts else 0.12 if event else 0.02):
+                continue
+            cycle = json.loads(json.dumps(cycle))
+            cycle["pythonOutput"] = answer(cycle)
+            original = json.loads(json.dumps({key: getattr(out, key) for key in compared}))
+            assert not differs(original, cycle["pythonOutput"], 2e-3), (
+                f"hus {number} cykel {index}: kontraktet räcker inte", original, cycle["pythonOutput"])
+            choose(cycle)
+            # Två delar som sällan avgör något av sig själva: brännarens framförhållning när huset sänks,
+            # och varningen som redan är uppe när andelen ligger mellan släppgränsen och larmgränsen.
+            if out.mode == "coast":
+                for lead in (0.0, 86400.0):
+                    cycle = json.loads(json.dumps(cycle))
+                    cycle["stateBefore"]["runtime"]["burner_lead"] = lead
+                    cycle["pythonOutput"] = answer(cycle)
+                    choose(cycle)
+            if out.mode == "heating" and counts.get("stateBefore.runtime.starved", 0) < 3:
+                cycle = json.loads(json.dumps(cycle))
+                cycle["stateBefore"]["runtime"]["starved"] = True
+                cycle["stateBefore"]["learned"]["starved"] = {"seconds": 86400.0, "share": 0.27, "weight": 86400.0}
+                cycle["pythonOutput"] = answer(cycle)
+                choose(cycle)
+
+    missing = [key for key in needed + ["heating", "warm", "coast", "off", "emergency"] if not counts.get(key)]
+    print(f"{step}: " + ", ".join(f"{key} {counts[key]}" for key in sorted(counts)))
+    assert not missing, f"ingen cykel visar {missing}"
+    folder = ROOT / "steg" / step / "resources"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "cycles.jsonl").write_text(
+        "".join(json.dumps(cycle, ensure_ascii=False) + "\n" for cycle in chosen), encoding="utf-8")
+    print(f"{step}/cycles.jsonl: {len(chosen)} cykler")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -4866,6 +5062,7 @@ def main() -> int:
     table_and_gain(core, rng)
     whole_cycle(core, rng)
     cycle_runs(core, rng)
+    whole_state(core)
     for step, *modules in (("01-tider", "durations"), ("02-pid", "pid"), ("03-kurvan", "curve"),
                            ("04-ventilkartan", "valvemap"), ("05-kurvtabellen", "points"),
                            ("06-skattarna", "estimators"), ("07-husmodellen", "thermal"),
@@ -4880,7 +5077,8 @@ def main() -> int:
                            ("17-inre-loopen-ventilkommandot", "controller", "texts", "standin"),
                            ("18-inlarningen-grindarna", "controller"),
                            ("19-tabellen-och-forstarkningen", "controller"),
-                           ("20-reglercykeln", "controller")):
+                           ("20-reglercykeln", "controller"),
+                           ("22-hela-tillstandet", "points", "valvemap", "thermal", "model")):
         for module in modules:
             copy_source(heating, step, module)
     return 0

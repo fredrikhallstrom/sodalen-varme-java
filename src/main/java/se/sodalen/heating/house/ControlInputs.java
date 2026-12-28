@@ -1,5 +1,6 @@
 package se.sodalen.heating.house;
 
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,4 +35,8 @@ public class ControlInputs {
     public ControlInputs(double dt) {
         this.dt = dt;
     }                   // Pythons enda fält utan standardvärde
+
+    public static ControlInputs fromDict(Map<String, ?> data) {
+        return null;
+    }                   // alla fält ur Pythons karta; det som saknas har standardvärdet
 }

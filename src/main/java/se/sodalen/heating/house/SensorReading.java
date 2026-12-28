@@ -1,5 +1,6 @@
 package se.sodalen.heating.house;
 
+import java.util.Map;
 // En inomhusgivare som regleringen ser den. temperature null = svarar inte. offset är den fasta
 // kalibreringen (det enda självinlärningen inte kan hitta själv), stratification dras av per K av
 // (tillopp - rumsmål). maxAge null = kretsens sensor_max_age_seconds gäller. active false = läses och
@@ -29,4 +30,8 @@ public record SensorReading(String key, Double temperature, String role, double 
         // temperaturen finns (inte null)
         return temperature != null;
     }
+
+    public static SensorReading fromDict(Map<String, ?> data) {
+        return null;
+    }                   // key, temperature, role, weight, offset, stratification, max_age, active, featured; det som saknas har standardvärdet
 }

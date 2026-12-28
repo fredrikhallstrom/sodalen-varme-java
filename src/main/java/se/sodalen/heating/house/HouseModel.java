@@ -465,4 +465,8 @@ public final class HouseModel {
                 turnsAt
         );
     }                   // hur länge huset håller sig över golvet med värmen av
+
+    public static HouseModel fromDict(Map<String, ?> data, double horizonSeconds) {
+        return null;
+    }                   // de tre anpassningarna med sina priorer och golv, summorna och klockorna; det som saknas är som i en ny modell
 }

@@ -1,5 +1,6 @@
 package se.sodalen.heating.curve;
 
+import java.util.Map;
 // Ett facks mätningar från en del av dygnet.
 public final class Cell {
 
@@ -56,4 +57,8 @@ public final class Cell {
         m2 *= factor;
         age += hours;
     }
+
+    public static Cell fromDict(Map<String, ?> data) {
+        return null;
+    }                   // w weight, m mean, q m2, o outdoor, v wind, a age; det som saknas är 0, och w, q, v och a är aldrig under 0
 }

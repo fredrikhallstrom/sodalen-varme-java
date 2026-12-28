@@ -1,5 +1,6 @@
 package se.sodalen.heating.valve;
 
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -214,4 +215,7 @@ public final class ValveMap {
 
     }
 
+    public static ValveMap fromDict(Map<String, ?> data) {
+        return null;
+    }                   // share och weight (BANDS tal var, annars räknas listan inte), shadow_error och shadow_seconds; inställningarna är standard
 }

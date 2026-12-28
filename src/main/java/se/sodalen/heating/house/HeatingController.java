@@ -1980,4 +1980,7 @@ public class HeatingController {
 
         return out;
     }                   // step
+
+    public void restoreRuntime(Map<String, ?> runtime) {
+    }                   // starved och burner_lead, som inte ligger i LearnedState; det som saknas ändrar ingenting
 }
