@@ -16,6 +16,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -74,134 +77,162 @@ class ShadowServiceTest {
                 cycle.inputs(), stateBefore, pythonOutput);
     }
 
-    @Test
-    void doesNotReplayADuplicateCycle() {
-        ShadowCycle cycle = designCycle(1);
-        try (ShadowService service = new ShadowService(source(cycle, cycle), new TestClock().at(5))) {
-            ShadowSnapshot first = service.pollOnce();
-            ShadowSnapshot duplicate = service.pollOnce();
+    @Nested
+    class TheComparison {
 
-            assertNotNull(first, "pollOnce svarade null");
-            assertEquals("fresh", first.status());
-            assertEquals(first.cycleId(), duplicate.cycleId());
-            assertEquals("fresh", duplicate.status(), "en cykel tar 30 sekunder och hämtas var femte");
-            assertSame(first.java(), duplicate.java(), "samma uträkning, inte en ny");
-        }
-    }
+        @Test
+        void differencesAreJavaMinusReference() {
+            ShadowCycle cycle = designCycle(1);
+            Map<String, Object> output = new HashMap<>(cycle.pythonOutput());
+            output.put("flow_setpoint", 50.0);
+            output.put("delta", null);
+            try (ShadowService service = new ShadowService(
+                    source(changed(cycle, 1, "python-test-instance", Map.of(), output)), new TestClock())) {
+                ShadowSnapshot snapshot = service.pollOnce();
 
-    @Test
-    void becomesStaleAfterNinetySeconds() {
-        TestClock clock = new TestClock();
-        try (ShadowService service = new ShadowService(source(designCycle(1)), clock)) {
-            clock.at(90);
-            assertNotNull(service.pollOnce(), "pollOnce svarade null");
-            assertEquals("fresh", service.latest().status());
-
-            clock.at(91);
-            assertEquals("stale", service.pollOnce().status(), "samma cykel, men HA har tystnat");
-            assertEquals("stale", service.latest().status());
-        }
-    }
-
-    @Test
-    void replaysANewCycleOrANewInstance() {
-        ShadowCycle first = designCycle(1);
-        ShadowCycle second = designCycle(2);
-        ShadowCycle restarted = changed(second, 1, "efter-omstart", Map.of(), second.pythonOutput());
-        try (ShadowService service = new ShadowService(source(first, second, restarted),
-                new TestClock())) {
-            ShadowSnapshot one = service.pollOnce();
-            assertNotNull(one, "pollOnce svarade null");
-            assertEquals(2, service.pollOnce().cycleId());
-            ShadowSnapshot three = service.pollOnce();
-            assertEquals(2, three.cycleId());
-            assertEquals("efter-omstart", three.sourceInstanceId());
-        }
-    }
-
-    @Test
-    void differencesAreJavaMinusReference() {
-        ShadowCycle cycle = designCycle(1);
-        Map<String, Object> output = new HashMap<>(cycle.pythonOutput());
-        output.put("flow_setpoint", 50.0);
-        output.put("delta", null);
-        try (ShadowService service = new ShadowService(
-                source(changed(cycle, 1, "python-test-instance", Map.of(), output)), new TestClock())) {
-            ShadowSnapshot snapshot = service.pollOnce();
-
-            assertNotNull(snapshot, "pollOnce svarade null");
-            assertEquals(50.0, snapshot.reference().flowSetpoint());
-            assertEquals(6.1, snapshot.differences().get("flowSetpoint"), 1e-9);
-            assertNull(snapshot.reference().delta());
-            assertNull(snapshot.differences().get("delta"), "ingen skillnad mot ett saknat värde");
-        }
-    }
-
-    @Test
-    void restoresTheTuningAndTheLearnedState() {
-        ShadowCycle cycle = designCycle(1);
-        ShadowCycle taught = new ShadowCycle(1, cycle.sourceInstanceId(), 1, cycle.sampledAt(),
-                Map.of("learn_enabled", false, "curve_slope", 1.1), cycle.inputs(),
-                Map.of("learned", Map.of("slope_trim", 0.1)), cycle.pythonOutput());
-        try (ShadowService service = new ShadowService(source(taught), new TestClock())) {
-            ShadowSnapshot snapshot = service.pollOnce();
-
-            assertNotNull(snapshot, "pollOnce svarade null");
-            assertEquals(1.2, snapshot.java().effectiveSlope(), 1e-9, "1,1 från installatören och 0,1 lärt");
-            assertEquals(0.3, snapshot.differences().get("effectiveSlope"), 1e-9);
-        }
-    }
-
-    @Test
-    void keepsTheLastValuesWhenTheSourceFails() {
-        Queue<ShadowCycle> queue = new ArrayDeque<>(List.of(designCycle(7)));
-        ShadowDataSource source = () -> {
-            if (queue.isEmpty()) {
-                throw new IOException("HA svarar inte");
+                assertNotNull(snapshot, "pollOnce svarade null");
+                assertEquals(50.0, snapshot.reference().flowSetpoint());
+                assertEquals(6.1, snapshot.differences().get("flowSetpoint"), 1e-9);
+                assertNull(snapshot.reference().delta());
+                assertNull(snapshot.differences().get("delta"), "ingen skillnad mot ett saknat värde");
             }
-            return queue.remove();
-        };
-        try (ShadowService service = new ShadowService(source, new TestClock())) {
-            ShadowSnapshot first = service.pollOnce();
-            assertNotNull(first, "pollOnce svarade null");
-            assertNull(first.error());
+        }
 
-            ShadowSnapshot failed = service.pollOnce();
+        @Test
+        void restoresTheTuningAndTheLearnedState() {
+            ShadowCycle cycle = designCycle(1);
+            ShadowCycle taught = new ShadowCycle(1, cycle.sourceInstanceId(), 1, cycle.sampledAt(),
+                    Map.of("learn_enabled", false, "curve_slope", 1.1), cycle.inputs(),
+                    Map.of("learned", Map.of("slope_trim", 0.1)), cycle.pythonOutput());
+            try (ShadowService service = new ShadowService(source(taught), new TestClock())) {
+                ShadowSnapshot snapshot = service.pollOnce();
 
-            assertEquals("unavailable", failed.status());
-            assertEquals("HA svarar inte", failed.error());
-            assertEquals(7, failed.cycleId());
-            assertEquals(first.java(), failed.java());
-            assertEquals("unavailable", service.latest().status());
+                assertNotNull(snapshot, "pollOnce svarade null");
+                assertEquals(1.2, snapshot.java().effectiveSlope(), 1e-9, "1,1 från installatören och 0,1 lärt");
+                assertEquals(0.3, snapshot.differences().get("effectiveSlope"), 1e-9);
+            }
         }
     }
 
-    @Test
-    void refusesAnUnknownSchema() {
-        ShadowCycle cycle = designCycle(1);
-        try (ShadowService service = new ShadowService(
-                source(changed(cycle, 2, "python-test-instance", Map.of(), cycle.pythonOutput())),
-                new TestClock())) {
-            ShadowSnapshot snapshot = service.pollOnce();
+    @Nested
+    class TheSameCycle {
 
-            assertNotNull(snapshot, "pollOnce svarade null");
-            assertEquals("error", snapshot.status());
-            assertNotNull(snapshot.error());
-            assertNull(snapshot.java());
+        @Test
+        void doesNotReplayADuplicateCycle() {
+            ShadowCycle cycle = designCycle(1);
+            try (ShadowService service = new ShadowService(source(cycle, cycle), new TestClock().at(5))) {
+                ShadowSnapshot first = service.pollOnce();
+                ShadowSnapshot duplicate = service.pollOnce();
+
+                assertNotNull(first, "pollOnce svarade null");
+                assertEquals("fresh", first.status());
+                assertEquals(first.cycleId(), duplicate.cycleId());
+                assertEquals("fresh", duplicate.status(), "en cykel tar 30 sekunder och hämtas var femte");
+                assertSame(first.java(), duplicate.java(), "samma uträkning, inte en ny");
+            }
+        }
+
+        @Test
+        void replaysANewCycleOrANewInstance() {
+            ShadowCycle first = designCycle(1);
+            ShadowCycle second = designCycle(2);
+            ShadowCycle restarted = changed(second, 1, "efter-omstart", Map.of(), second.pythonOutput());
+            try (ShadowService service = new ShadowService(source(first, second, restarted),
+                    new TestClock())) {
+                ShadowSnapshot one = service.pollOnce();
+                assertNotNull(one, "pollOnce svarade null");
+                assertEquals(2, service.pollOnce().cycleId());
+                ShadowSnapshot three = service.pollOnce();
+                assertEquals(2, three.cycleId());
+                assertEquals("efter-omstart", three.sourceInstanceId());
+            }
         }
     }
 
-    @Test
-    void tellsTheListener() {
-        List<ShadowSnapshot> heard = new ArrayList<>();
-        try (ShadowService service = new ShadowService(source(designCycle(1)), new TestClock())) {
-            assertNull(service.latest(), "ingen cykel än");
-            service.addListener(heard::add);
+    @Nested
+    class TheStatus {
 
-            service.pollOnce();
+        @Test
+        void becomesStaleAfterNinetySeconds() {
+            TestClock clock = new TestClock();
+            try (ShadowService service = new ShadowService(source(designCycle(1)), clock)) {
+                clock.at(90);
+                assertNotNull(service.pollOnce(), "pollOnce svarade null");
+                assertEquals("fresh", service.latest().status());
 
-            assertEquals(1, heard.size());
-            assertSame(service.latest(), heard.getFirst());
+                clock.at(91);
+                assertEquals("stale", service.pollOnce().status(), "samma cykel, men HA har tystnat");
+                assertEquals("stale", service.latest().status());
+            }
+        }
+
+        @Test
+        void keepsTheLastValuesWhenTheSourceFails() {
+            Queue<ShadowCycle> queue = new ArrayDeque<>(List.of(designCycle(7)));
+            ShadowDataSource source = () -> {
+                if (queue.isEmpty()) {
+                    throw new IOException("HA svarar inte");
+                }
+                return queue.remove();
+            };
+            try (ShadowService service = new ShadowService(source, new TestClock())) {
+                ShadowSnapshot first = service.pollOnce();
+                assertNotNull(first, "pollOnce svarade null");
+                assertNull(first.error());
+
+                ShadowSnapshot failed = service.pollOnce();
+
+                assertEquals("unavailable", failed.status());
+                assertEquals("HA svarar inte", failed.error());
+                assertEquals(7, failed.cycleId());
+                assertEquals(first.java(), failed.java());
+                assertEquals("unavailable", service.latest().status());
+            }
+        }
+
+        @Test
+        void refusesAnUnknownSchema() {
+            ShadowCycle cycle = designCycle(1);
+            try (ShadowService service = new ShadowService(
+                    source(changed(cycle, 2, "python-test-instance", Map.of(), cycle.pythonOutput())),
+                    new TestClock())) {
+                ShadowSnapshot snapshot = service.pollOnce();
+
+                assertNotNull(snapshot, "pollOnce svarade null");
+                assertEquals("error", snapshot.status());
+                assertNotNull(snapshot.error());
+                assertNull(snapshot.java());
+            }
+        }
+    }
+
+    @Nested
+    class TheListeners {
+
+        @Test
+        void tellsTheListener() {
+            List<ShadowSnapshot> heard = new ArrayList<>();
+            try (ShadowService service = new ShadowService(source(designCycle(1)), new TestClock())) {
+                assertNull(service.latest(), "ingen cykel än");
+                service.addListener(heard::add);
+
+                service.pollOnce();
+
+                assertEquals(1, heard.size());
+                assertSame(service.latest(), heard.getFirst());
+            }
+        }
+
+        @Test
+        void startPollsAtOnce() throws Exception {
+            BlockingQueue<ShadowSnapshot> heard = new LinkedBlockingQueue<>();
+            try (ShadowService service = new ShadowService(source(designCycle(1)), new TestClock())) {
+                service.addListener(heard::add);
+
+                service.start();
+
+                assertNotNull(heard.poll(3, TimeUnit.SECONDS), "den första cykeln hämtas direkt, inte efter fem sekunder");
+            }
         }
     }
 

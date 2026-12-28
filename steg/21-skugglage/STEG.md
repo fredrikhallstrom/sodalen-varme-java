@@ -1,10 +1,134 @@
 # Steg 21: Skuggläge
 
-> **Del:** `se.sodalen.heating.shadow`. Java-tjänsten räknar en kopia av
-> Home Assistants senaste reglercykel och jämför med Pythonens utdata. Den
-> styr aldrig ventilen, brännaren eller Shellyn.
+> **Del:** paketet `se.sodalen.heating.shadow`. Det finns inget
+> Pythonoriginal: det här är nytt. Tjänsten räknar om Home Assistants senaste
+> reglercykel med din regulator och jämför med vad Python svarade. Den styr
+> aldrig ventilen, brännaren eller Shellyn.
 
-## Två REST-gränser
+Så hänger det ihop:
+
+```text
+Home Assistant --REST--> HomeAssistantClient --ShadowCycle--> ShadowService
+                                                                   |
+                                                             ShadowSnapshot
+                                                                   v
+                                    appen <--REST och WebSocket-- ShadowServer
+```
+
+Tre delar att skriva. Posterna är redan klara:
+
+- **`HomeAssistantClient`:** hämtar den senaste cykeln ur HA som en
+  `ShadowCycle`.
+- **`ShadowService`:** stoppar in cykelns tuning, tillstånd och mätvärden i
+  en `HeatingController`, kör `step` och lägger svaret bredvid Pythons i en
+  `ShadowSnapshot`. Håller också reda på om cykeln är ny, gammal eller
+  saknas.
+- **`ShadowServer`:** visar den senaste snapshoten på
+  `GET /api/v1/shadow` och skickar varje ny på WebSocket
+  `/api/v1/shadow/live`. Samma JSON på båda.
+
+## Testerna väntar sig
+
+```java
+public class HomeAssistantClient implements ShadowDataSource {
+    public HomeAssistantClient(URI baseUri, String token, String circuit)
+    public ShadowCycle fetch() throws IOException       // IOException också när HA svarar något annat än 200
+}
+
+public class ShadowService implements AutoCloseable {
+    public ShadowService(ShadowDataSource dataSource)               // datorns klocka, klar i skalet
+    public ShadowService(ShadowDataSource dataSource, Clock clock)
+    public ShadowSnapshot pollOnce()                                // hämta, jämför, spara, berätta
+    public ShadowSnapshot latest()                                  // null före den första
+    public void addListener(Consumer<ShadowSnapshot> listener)
+    public void start()                                             // pollOnce direkt, sedan var femte sekund
+    public void close()
+}
+
+public class ShadowServer implements AutoCloseable {
+    public ShadowServer(int port)                                   // 0: datorn väljer en ledig port
+    public void publish(ShadowSnapshot snapshot)
+    public void start()                                             // bara på 127.0.0.1
+    public int port()
+    public void close()
+}
+```
+
+Fälten i klasserna väljer du själv.
+
+`HeatingController.step` är paketprivat sedan steg 20. `shadow` är ett annat
+paket, så gör den `public`.
+
+## Ordning
+
+1. **`HomeAssistantClient`** (`HomeAssistantClientTest.TheFetch`)
+   1. Spara de tre värdena i konstruktorn.
+   2. Skicka anropet och läs svaret som text.
+   3. Kasta `IOException` när statuskoden inte är 200.
+   4. Gör om `service_response` i svaret till en `ShadowCycle`.
+2. **`ShadowService`, jämförelsen** (`ShadowServiceTest.TheComparison`)
+   1. Spara källan och klockan i konstruktorn.
+   2. Bygg `Tuning`, `LearnedState` och `ControlInputs` ur cykeln.
+   3. Kör `step` och fyll en `ShadowValues` ur `ControlOutput`.
+   4. Fyll en `ShadowValues` till ur `pythonOutput`.
+   5. Räkna skillnaderna och sätt ihop en `ShadowSnapshot`.
+3. **Samma cykel igen** (`TheSameCycle`): räkna bara om när `cycleId` eller
+   `sourceInstanceId` är ny.
+4. **Status** (`TheStatus`): tabellen här under.
+5. **Lyssnarna och `start`** (`TheListeners`).
+6. **`SameAsPython`**: ett fall ur steg 20:s facit genom hela tjänsten.
+7. **`ShadowServer`, REST** (`ShadowServerTest.TheRest`)
+8. **`ShadowServer`, WebSocket** (`TheLiveFeed`): först den senaste
+   snapshoten när någon ansluter, sedan varje ny.
+
+Kör en grupp i taget:
+
+```text
+./gradlew test --tests '*HomeAssistantClientTest'
+./gradlew test --tests '*ShadowServiceTest$TheComparison'
+```
+
+## Status
+
+| Status | När |
+|---|---|
+| `fresh` | cykeln är högst 90 sekunder gammal (`sampledAt` mot klockan) |
+| `stale` | cykeln är äldre än 90 sekunder, också när den hämtas igen |
+| `unavailable` | källan kastade `IOException`; de senaste värdena står kvar och `error` är felets text |
+| `error` | cykeln går inte att räkna, till exempel okänd `schemaVersion`; `java` är `null` och `error` säger varför |
+
+## Klurigt
+
+- **HTTP utan bibliotek:** `java.net.http.HttpClient`, med
+  `HttpRequest.newBuilder(uri)` och `BodyHandlers.ofString()`. `send` kastar
+  också `InterruptedException`, som `fetch` inte får släppa ut: sätt tillbaka
+  flaggan med `Thread.currentThread().interrupt()` och kasta `IOException`.
+- **Jackson** läser JSON till poster: `mapper.readTree(text)` ger ett träd
+  och `mapper.treeToValue(nod, ShadowCycle.class)` en post. `Instant` kräver
+  `registerModule(new JavaTimeModule())`.
+- **Klockan:** fråga `clock.instant()`, aldrig `Instant.now()`. Testerna
+  ställer klockan själva.
+- **Talen ur kartorna** är `Object`: ibland `Integer`, ibland `Double`. Gå
+  genom `Number` och `doubleValue()`, och låt `null` förbli `null`.
+- **Pythonnamnen:** `indoor` i `ShadowValues` är `indoor_fused`, `outdoor` är
+  `outdoor_filtered` och `position` är `position`, i båda regulatorerna.
+  `flow` och `returns` finns inte i utdata utan tas ur `inputs` (`flow` och
+  `ret`) på båda sidor.
+- **Skillnaden** är Java minus Python, med samma nycklar som fälten i
+  `ShadowValues` (`"flowSetpoint"`). Saknas ett av talen finns ingen nyckel.
+  Ingen gräns för godkänt i det här steget.
+- **Tiden i JSON** ska vara text, `"2026-12-11T20:30:00Z"`. Jackson skriver
+  annars ett tal: stäng av `SerializationFeature.WRITE_DATES_AS_TIMESTAMPS`
+  och ge servern din mapper med
+  `config.jsonMapper(new JavalinJackson(mapper, false))`.
+- **Javalin 7** tar vägarna i `Javalin.create(config -> ...)`:
+  `config.routes.get(...)` och `config.routes.ws(...)`. Med
+  `app.start("127.0.0.1", port)` når bara datorn själv servern.
+- **Flera trådar:** `publish` anropas från en tråd medan klienter ansluter
+  från andra. Håll dem i `ConcurrentHashMap.newKeySet()` och den senaste
+  snapshoten i ett `volatile`-fält.
+
+## Kontraktet med Home Assistant
 
 Java hämtar en cykelsnapshot från Home Assistant med bearer-token genom dess
 services-REST-API:
@@ -56,78 +180,17 @@ oändlighet; Java återställer då motsvarande oändliga startvärde. Runtime
 innehåller även `starved`, `burner_lead`, `house_balance` och
 `house_night_balance`.
 
-Java exponerar senaste jämförelsen här:
+HA-token stannar i tjänsten och lämnas aldrig till appen. Servern ska bara
+nås genom en autentiserad reverse proxy, med samma skydd för REST och
+WebSocket.
 
-```text
-GET /api/v1/shadow
-WS  /api/v1/shadow/live
-```
+## Kvar till senare
 
-Båda transporterna skickar samma JSON för en snapshot. JSON har
-`schemaVersion`, `sourceInstanceId`, `cycleId`, `sampledAt`, `status`,
-`reference`, `java`, `differences` och eventuellt `error`. Status är
-`fresh`, `stale`, `unavailable` eller `error`. Saknade mätvärden förblir
-`null`; differenser räknas bara när båda sidor har ett numeriskt värde och
-är `java - reference`. Det finns ingen tolerans eller godkändgräns i detta
-steg.
-
-Tjänsten pollar HA var femte sekund, men stegar bara en ny cykel: ett nytt
-`cycleId`, eller en ny `sourceInstanceId`. Samma cykel en gång till ger samma
-uträkning och är fortfarande `fresh`. Status följer dessa regler:
-
-| Status | När |
-|---|---|
-| `fresh` | cykeln är högst 90 sekunder gammal (`sampledAt` mot klockan) |
-| `stale` | cykeln är äldre än 90 sekunder, också när den hämtas igen |
-| `unavailable` | källan kastade `IOException`; de senaste värdena står kvar och `error` är felets text |
-| `error` | cykeln går inte att räkna, till exempel okänd `schemaVersion`; `java` är `null` och `error` säger varför |
-
-`ShadowService` har en konstruktor till, som tar en `java.time.Clock`. Fråga
-den med `clock.instant()`, aldrig `Instant.now()`: testerna ställer klockan
-själva. Den korta konstruktorn tar datorns klocka. HA-token stannar i tjänsten;
-den lämnas aldrig till appen. HTTP-servern binder till loopback och ska
-endast nås genom en autentiserad reverse proxy. REST och WebSocket ska ha
-samma åtkomstskydd.
-
-## Det här steget återställer bara `learned`
-
-Ur `stateBefore` finns i dag bara `LearnedState.fromDict` i Java.
-`HouseModel`, `Ensemble`, `ValveMap` och `PointTable` har inget sätt att läsa
-Pythonens sparade tillstånd, och `since_fit`, `starved` och `burner_lead` är
-paketprivata i regulatorn. Testerna kräver därför bara `learned`. Resten
-behövs innan skuggläget jämförs med huset, och får egna tester.
-
-`HeatingController.step` är paketprivat sedan steg 20. `shadow` är ett annat
-paket, så gör den `public`.
-
-`HomeAssistantClient.fetch()` kastar `IOException` när HA svarar något annat
-än 200.
-
-## Java-typer
-
-- `ShadowCycle`: den versionsmärkta cykeln från HA.
-- `ShadowValues`: jämförbara värden från vardera regulatorn.
-- `ShadowSnapshot`: gemensamt svar för REST och WebSocket.
-- `ShadowDataSource` / `HomeAssistantClient`: utbytbar källa och HA:s REST-
-  klient.
-- `ShadowService`: hämtar, återställer och räknar en ny cykel.
-- `ShadowServer`: Javalin-servern och sändning av samma snapshot till
-  WebSocket-klienter.
-
-Javalin 7.3.0 används för HTTP/WebSocket och Jackson. Fyll i skeletten; de
-returnerar ännu bara tomma värden.
-
-`HomeAssistantClient.fetch()` hämtar cykeln. `ShadowService` har
-`pollOnce()`, `latest()`, `addListener()`, `start()` och `close()`.
-`ShadowServer` har `publish()`, `start()`, `port()` och `close()`.
-
-## Kör
-
-```text
-./gradlew compileTestJava -Psteg=21
-./gradlew utanPython -Psteg=21 --tests 'se.sodalen.heating.shadow.*'
-```
-
-`ShadowServiceTest` använder en syntetisk cykel med värden från steg 20:s
-Pythonfacit. `ShadowServerTest` använder bara localhost och syntetiska
-snapshots; inget test anropar HA eller huset.
+- **Resten av `stateBefore`.** Bara `LearnedState` kan läsa Pythons sparade
+  tillstånd i Java. `HouseModel`, `Ensemble`, `ValveMap` och `PointTable` kan
+  det inte än, och `since_fit`, `starved` och `burner_lead` är paketprivata i
+  regulatorn. Testerna kräver därför bara `learned`. Resten behövs innan
+  jämförelsen med huset betyder något, och får egna tester.
+- **HA-tjänsten** `get_shadow_cycle` finns inte i Pythonintegrationen än.
+  Testerna använder localhost och påhittade cykler; inget anropar huset.
+- **En `main`** som kopplar ihop de tre delarna.

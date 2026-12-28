@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 class ShadowServerTest {
@@ -25,51 +26,59 @@ class ShadowServerTest {
                 "fresh", values, values, Map.of("flowSetpoint", 0.0), null);
     }
 
-    @Test
-    void servesLatestSnapshotOverRest() throws Exception {
-        try (ShadowServer server = new ShadowServer(0)) {
-            server.publish(snapshot(7));
-            server.start();
+    @Nested
+    class TheRest {
 
-            var response = HttpClient.newHttpClient().send(
-                    java.net.http.HttpRequest.newBuilder(
-                            URI.create("http://127.0.0.1:" + server.port() + ShadowServer.REST_PATH))
-                            .GET().build(),
-                    java.net.http.HttpResponse.BodyHandlers.ofString());
+        @Test
+        void servesLatestSnapshotOverRest() throws Exception {
+            try (ShadowServer server = new ShadowServer(0)) {
+                server.publish(snapshot(7));
+                server.start();
 
-            assertEquals(200, response.statusCode());
-            assertTrue(response.body().contains("\"cycleId\":7"));
-            assertTrue(response.body().contains("\"schemaVersion\":1"));
-            assertTrue(response.body().contains("\"sampledAt\":\"2026-12-11T20:30:00Z\""),
-                    "tiden som text, inte som ett tal: " + response.body());
-            assertTrue(response.body().contains("\"error\":null"), "det som saknas är null, inte borta");
+                var response = HttpClient.newHttpClient().send(
+                        java.net.http.HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + server.port() + ShadowServer.REST_PATH))
+                                .GET().build(),
+                        java.net.http.HttpResponse.BodyHandlers.ofString());
+
+                assertEquals(200, response.statusCode());
+                assertTrue(response.body().contains("\"cycleId\":7"));
+                assertTrue(response.body().contains("\"schemaVersion\":1"));
+                assertTrue(response.body().contains("\"sampledAt\":\"2026-12-11T20:30:00Z\""),
+                        "tiden som text, inte som ett tal: " + response.body());
+                assertTrue(response.body().contains("\"error\":null"), "det som saknas är null, inte borta");
+            }
         }
     }
 
-    @Test
-    void publishesRestSnapshotToWebSocket() throws Exception {
-        try (ShadowServer server = new ShadowServer(0)) {
-            server.publish(snapshot(7));
-            server.start();
-            SnapshotListener listener = new SnapshotListener();
-            WebSocket socket = HttpClient.newHttpClient().newWebSocketBuilder()
-                    .buildAsync(
-                            URI.create("ws://127.0.0.1:" + server.port() + ShadowServer.WEBSOCKET_PATH),
-                            listener)
-                    .get(5, TimeUnit.SECONDS);
+    @Nested
+    class TheLiveFeed {
 
-            String initial = listener.nextMessage();
-            var response = HttpClient.newHttpClient().send(
-                    java.net.http.HttpRequest.newBuilder(
-                            URI.create("http://127.0.0.1:" + server.port() + ShadowServer.REST_PATH))
-                            .GET().build(),
-                    java.net.http.HttpResponse.BodyHandlers.ofString());
-            assertEquals(response.body(), initial);
+        @Test
+        void publishesRestSnapshotToWebSocket() throws Exception {
+            try (ShadowServer server = new ShadowServer(0)) {
+                server.publish(snapshot(7));
+                server.start();
+                SnapshotListener listener = new SnapshotListener();
+                WebSocket socket = HttpClient.newHttpClient().newWebSocketBuilder()
+                        .buildAsync(
+                                URI.create("ws://127.0.0.1:" + server.port() + ShadowServer.WEBSOCKET_PATH),
+                                listener)
+                        .get(5, TimeUnit.SECONDS);
 
-            server.publish(snapshot(8));
-            String updated = listener.nextMessage();
-            assertTrue(updated.contains("\"cycleId\":8"));
-            socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+                String initial = listener.nextMessage();
+                var response = HttpClient.newHttpClient().send(
+                        java.net.http.HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + server.port() + ShadowServer.REST_PATH))
+                                .GET().build(),
+                        java.net.http.HttpResponse.BodyHandlers.ofString());
+                assertEquals(response.body(), initial);
+
+                server.publish(snapshot(8));
+                String updated = listener.nextMessage();
+                assertTrue(updated.contains("\"cycleId\":8"));
+                socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            }
         }
     }
 
