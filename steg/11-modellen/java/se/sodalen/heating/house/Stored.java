@@ -58,12 +58,12 @@ public final class Stored {
         return text == null || text.isEmpty() ? null : Integer.valueOf(text);
     }
 
-    /** A Python bool written lowercase or by csv.writer as True/False; empty is a broken file. */
+    /** Strictly "true" or "false", as facit.py writes a bool cell; anything else is a broken file. */
     public static boolean bool(String text) {
-        if ("true".equalsIgnoreCase(text)) {
+        if ("true".equals(text)) {
             return true;
         }
-        if ("false".equalsIgnoreCase(text)) {
+        if ("false".equals(text)) {
             return false;
         }
         return fail("not a boolean in the answer file: " + text);

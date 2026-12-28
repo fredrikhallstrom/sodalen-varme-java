@@ -248,6 +248,176 @@ class TableAndGainTest {
     }
 
     @Nested
+    class TheHouseBalance {
+
+        /** A house watched this long, with twelve nights the night fit can read. Its own, not Houses' shared one. */
+        static HouseModel nights(double hours) {
+            HouseModel house = Teaching.teach(new HouseModel(), new WeatherHouse(), hours, Teaching::varied, 600.0,
+                    null, 0.0, Houses::morningHeat, null);
+            for (int i = 0; i < 12; i++) {
+                double[] row = Thermal.nightRegressors(12.0 + 2.0 * i, (i % 3 - 1) * 0.03,
+                        new double[]{5.0 * (i % 4), 0.0, 0.0});
+                house.night().add(row, 6.0 + 0.4 * row[1] + (i % 2 == 0 ? 0.1 : -0.1), 1.0);
+            }
+            assertNotNull(house.nightBalance(21.0), "nätterna räcker för en balans");
+            return house;
+        }
+
+        static HeatingController fitted(HouseModel house, Double shiftMin, Double shiftMax) {
+            Tuning tuning = new Tuning();
+            tuning.tableFitSeconds = 60.0;
+            tuning.coastMinHours = 48.0;
+            tuning.tableBalanceFromHouse = true;
+            tuning.tableBalanceTrust = 100.0;
+            if (shiftMin != null) {
+                tuning.balanceShiftMin = shiftMin;
+            }
+            if (shiftMax != null) {
+                tuning.balanceShiftMax = shiftMax;
+            }
+            HeatingController loop = new HeatingController(tuning, new LearnedState(), house, null, null, null);
+            loop.out = new ControlOutput();
+            loop.points.add(-10.0, 20.0, 0.0, 1.0, 10.0);
+            loop.points.add(-10.0, 20.0, 0.0, 9.0, 10.0);
+            loop.points.add(-10.0, 20.0, 0.0, 17.0, 10.0);
+            loop.refreshTableFit(60.0);
+            return loop;
+        }
+
+        @Test
+        @DisplayName("Ett hus att lita på ger dygnets och nattens balans")
+        void aTrustedHouseGivesItsBalances() {
+            HeatingController loop = fitted(nights(600.0), null, null);
+
+            assertNotNull(loop.houseBalance, "dygnets balans");
+            assertNotNull(loop.houseNightBalance, "nattens balans");
+            assertEquals(loop.house.balance(21.0), loop.houseBalance);
+            assertEquals(loop.house.nightBalance(21.0), loop.houseNightBalance);
+        }
+
+        @Test
+        @DisplayName("Ett hus med för lite data ger ingen balans, även om modellen har en")
+        void aDistrustedHouseGivesNone() {
+            HeatingController loop = fitted(nights(24.0), null, null);
+
+            assertFalse(loop.distrust().isEmpty(), "ett dygn räcker inte");
+            assertNull(loop.houseBalance);
+            assertNull(loop.houseNightBalance);
+        }
+
+        @Test
+        @DisplayName("Anpassningen får husets balans, inom balansens gränser räknade från rumsmålet")
+        void theFitUsesTheBalanceWithinItsLimits() {
+            HouseModel house = nights(600.0);
+            double shift = house.nightBalance(21.0).outdoor() - 21.0;
+
+            assertClose(21.0 + shift + 2.0,
+                    fitted(house, shift + 2.0, shift + 5.0).tableFit.balance(), "nedre gränsen");
+            assertClose(21.0 + shift - 2.0,
+                    fitted(house, shift - 5.0, shift - 2.0).tableFit.balance(), "övre gränsen");
+        }
+
+        @Test
+        @DisplayName("Medelfelet får vara exakt så stort som tilliten, och halva dygnet ger halva steget")
+        void trustIsInclusiveAndTheStepFollowsTheTime() {
+            Tuning tuning = new Tuning();
+            tuning.tableBalanceFromHouse = true;
+            tuning.tableBalanceTrust = 2.0;
+            tuning.tableBalancePerDay = 0.5;
+            LearnedState state = new LearnedState();
+            HeatingController loop = made(tuning, state);
+            loop.tableFit = table(true, 1.0);
+            loop.houseNightBalance = new Balance(15.0, 2.0);
+
+            assertTrue(loop.houseBalanceSteers());
+            loop.steerTowardTable(43200.0);
+
+            assertClose(-0.25, state.balanceShift, "ett halvt dygn mot -6");
+        }
+    }
+
+    @Nested
+    class TheExactLimits {
+
+        @Test
+        @DisplayName("Tabellen lyfter inte lutningen över slope_max och rör ingenting när tiden står still")
+        void steeringLimits() {
+            Tuning tuning = new Tuning();
+            tuning.curveSlope = 1.875;
+            tuning.slopeMax = 2.0;
+            tuning.tableNumberPerDay = 1000.0;
+            LearnedState state = new LearnedState();
+            HeatingController loop = made(tuning, state);
+            loop.tableFit = new CurveFit(5.0, 21.0, 1.0, -17.0, 3, List.of(), List.of(-17.0, -13.0, -9.0));
+
+            loop.steerTowardTable(0.0);
+            assertNull(state.bend, "ingen tid, ingen böj");
+
+            loop.steerTowardTable(86400.0);
+            assertClose(0.125, state.slopeTrim, "stopp vid slope_max");
+        }
+
+        @Test
+        @DisplayName("Exakt på bandet runt målet lärs deltats skala")
+        void theColdGuardIsInclusive() {
+            Tuning tuning = new Tuning();
+            tuning.deltaSettleSeconds = 0.0;
+            tuning.deltaColdGuard = 0.25;
+            LearnedState state = new LearnedState();
+            state.deltaFilter = new Ewma(tuning.deltaFilterSeconds, 6.0);
+            HeatingController loop = made(tuning, state);
+            ControlInputs input = inputs(30.0, 45.0, -5.0, 50.0);
+            input.ret = 39.0;
+
+            loop.calibrateExpectedDelta(input, 0.5, 21.25, 30.0);
+
+            assertTrue(loop.out.learning.get(Model.LEARN_DELTA).learning());
+        }
+
+        @Test
+        @DisplayName("Exakt på inne- och utebanden är huset stilla nog för en punkt")
+        void theSteadyBandsAreInclusive() {
+            Tuning tuning = new Tuning();
+            tuning.tableSteadySeconds = 30.0;
+            tuning.tableIndoorBand = 0.5;
+            tuning.tableIndoorTrend = 0.125;
+            tuning.tableOutdoorTrend = 2.0;
+            LearnedState state = new LearnedState();
+            state.outdoor = new Ewma(tuning.outdoorFilterSeconds, -5.0);
+            state.secondsSinceTargetChange = 1e6;
+            HeatingController loop = made(tuning, state);
+
+            loop.collectPoint(inputs(30.0, 45.0, -7.0, 50.0), 30.0, 0.5, 20.625, 20.5, 45.0, 50.0, loop.out);
+
+            assertEquals("", loop.out.learning.get(Model.LEARN_TABLE).why());
+            assertTrue(loop.out.flags.contains("table_point"));
+        }
+
+        @Test
+        @DisplayName("Förstärkningen lärs exakt en grad från börvärdet och exakt när väntan är slut")
+        void theGainLimitsAreInclusive() {
+            Tuning tuning = new Tuning();
+            tuning.learnAfterOverrideSeconds = 100.0;
+            LearnedState state = new LearnedState();
+            state.secondsSinceSweep = 100.0;
+            state.secondsSinceOff = 100.0;
+            HeatingController loop = made(tuning, state);
+
+            loop.learnGain(inputs(30.0, 44.0, -5.0, 50.0), 30.0, 45.0, 50.0);
+
+            assertEquals("", loop.out.learning.get(Model.LEARN_GAIN).why());
+            assertTrue(loop.out.learning.get(Model.LEARN_GAIN).learning());
+
+            ControlInputs warming = inputs(30.0, 45.0, -5.0, 50.0);
+            warming.ret = 30.0;
+            warming.boiler = 30.0 + loop.valveMap.getMinLift();
+            loop.learnGain(warming, 30.0, 45.0, 50.0);
+            assertEquals("map_unknown", loop.out.learning.get(Model.LEARN_GAIN).why(),
+                    "exakt minsta lyftet räcker; kartan är tom");
+        }
+    }
+
+    @Nested
     @Tag("python")
     class SameAsPython {
 

@@ -48,6 +48,11 @@ Kör därefter alla steg och Pythonfacit:
 ./gradlew test -Psteg=20
 ```
 
+`sameRun` kör 40 påhittade kretsar 50 cykler var, med inlärning, tabell,
+sotning, nödkörning, tappade givare och omstarter på vägen (`runs.csv` och
+`run_cycles.csv`). Felet säger körning, cykel och fält. Rätta den första
+cykeln som skiljer sig: resten följer ofta av den.
+
 `SameAsPython` jämför hela cykelresultat och ett återupptaget förlopp med
 facit från den aktuella Pythonkoden. Facit genereras med
 `python3 verktyg/facit.py <sökväg-till-heating/>`.

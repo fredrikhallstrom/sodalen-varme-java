@@ -27,6 +27,15 @@ def load_core(heating: Path):
     return load()
 
 
+def _cell(value):
+    """En cell: tomt för None, repr för flyttal och true/false för bool, som Stored.bool läser dem."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    return repr(value) if isinstance(value, float) else value
+
+
 def write(step: str, name: str, header: list[str], rows: list[list]) -> None:
     folder = ROOT / "steg" / step / "resources"
     folder.mkdir(parents=True, exist_ok=True)
@@ -34,7 +43,7 @@ def write(step: str, name: str, header: list[str], rows: list[list]) -> None:
         out = csv.writer(f, delimiter=";", lineterminator="\n")
         out.writerow(header)
         for row in rows:
-            out.writerow(["" if v is None else repr(v) if isinstance(v, float) else v for v in row])
+            out.writerow([_cell(v) for v in row])
     print(f"{step}/{name}: {len(rows)} fall")
 
 
@@ -4629,6 +4638,206 @@ def whole_cycle(core, rng) -> None:
           rows)
 
 
+def cycle_runs(core, rng) -> None:
+    """Steg 20 över många cykler: en påhittad krets med hus, ventil och panna följer regulatorn, med
+    omstarter, överstyrning, sotning, nödkörning och tappade givare på vägen. Grindarna är satta så
+    kort att lärarna hinner öppna. Java får de avrundade mätvärdena och ska svara likadant varje cykel."""
+    c, m = core.controller, core.model
+    step = "20-reglercykeln"
+    cycles_per_run = 50
+    kinds = ("plain", "learns", "learns", "table", "table", "recovers", "trapped", "summer", "events", "events")
+
+    def tuning_values(kind) -> dict:
+        values = {
+            "curve_slope": round(rng.uniform(0.6, 1.3), 2),
+            "coast_recovery_gain": rng.choice([1.5, 2.0, 3.0]),
+            "coast_comfort_band": rng.choice([0.0, 0.5, 1.0, 2.0]) if kind == "recovers" else 1.0,
+            "override_lowering": rng.choice([3.0, 5.0]),
+            "learn_warm_trap_decay": rng.choice([0.25, 0.5]),
+            "room_error_limit": rng.choice([1.0, 8.0]),
+        }
+        if kind == "plain":
+            values["learn_enabled"] = False
+            return values
+        values |= {
+            "learn_after_override_seconds": rng.choice([0.0, 1800.0]),
+            "learn_after_sun_seconds": 1800.0,
+            "learn_after_sun_max_seconds": 3600.0,
+            "learn_after_failsafe_max_seconds": 3600.0,
+            "learn_over_target_max_seconds": 1800.0,
+            "learn_settle_seconds": 600.0,
+            "learn_target_wait_max_seconds": 3600.0,
+            "learn_max_flow_error": 8.0,
+            "learn_min_variance": 0.0001,
+            "learn_sun_term": rng.random() < 0.7,
+            "delta_settle_band": 4.0,
+            "table_steady_seconds": 900.0,
+            "table_fit_seconds": rng.choice([600.0, 3600.0]),
+            "table_half_life_days": rng.choice([5.0, 60.0]),
+            "table_learning": kind == "table" or rng.random() < 0.5,
+        }
+        if kind == "recovers":
+            values["learn_enabled"] = rng.random() < 0.5
+        if kind == "trapped":
+            values |= {"learn_saturated_seconds": 1800.0, "learn_warm_trap_seconds": 3600.0,
+                       "warm_stop_margin": 3.0, "table_learning": False}
+        return values
+
+    def state_values(kind) -> dict:
+        values = {"seconds_since_target_change": 1e6, "position": round(rng.uniform(15.0, 60.0), 1)}
+        if kind == "recovers":
+            values["recovering"] = True
+        if kind == "trapped":
+            values |= {"balance_shift": -14.0, "seconds_warm": 50000.0}
+        if kind == "events":
+            values["cold_after"] = rng.choice([None, "sweep", "coast", "shortfall", "off"])
+        return values
+
+    def taught(kind, tuning) -> list:
+        if kind != "table":
+            return []
+        slope = tuning["curve_slope"] + rng.uniform(-0.2, 0.2)
+        return [(outdoor, round(core.curve.supply(outdoor, 21.0, -18.0, slope, 0.8, 21.0) - 21.0, 2), 1.0, hour, 8.0)
+                for outdoor in (-12.0, -10.0, -8.0, -6.0, -4.0) for hour in (1.0, 7.0, 13.0, 19.0)]
+
+    def event(kind, index) -> dict:
+        values = {}
+        if rng.random() < 0.03:
+            values[rng.choice(["flow", "ret", "outdoor", "indoor", "position", "hour"])] = None
+        if kind != "events":
+            return values
+        phase = index // 5
+        name = plan[phase % len(plan)]
+        if name == "override":
+            values["override_active"] = True
+        elif name == "sweep":
+            values["sweeping"] = True
+        elif name == "off":
+            values["heating_enabled"] = False
+        elif name == "valve":
+            values["emergency"] = m.EMERGENCY_VALVE
+        elif name == "flow":
+            values["emergency"] = m.EMERGENCY_FLOW
+        elif name == "unknown":
+            values["emergency"] = "strunt"
+        elif name == "hot_water":
+            values |= {"hot_water": True, "heating_enabled": False}
+        elif name == "cold_boiler":
+            values["boiler"] = round(rng.uniform(40.0, 52.0), 1)
+        elif name == "failing":
+            values["boiler_failing"] = True
+        elif name == "failsafe":
+            values["since_failsafe"] = round(rng.uniform(0.0, 600.0), 1)
+        elif name == "target":
+            values["target_changed"] = True
+        elif name == "blind":
+            values |= {"flow": None, "ret": None}
+        elif name == "overheated":
+            values["boiler"] = 97.0
+        return values
+
+    def learning_cell(out):
+        return "|".join(",".join((key, _bool(value[0]), value[1], _num(value[2])))
+                        for key, value in out.learning.items())
+
+    runs, rows, counts = [], [], {}
+
+    def count(key):
+        counts[key] = counts.get(key, 0) + 1
+
+    for number in range(40):
+        kind = kinds[number % len(kinds)]
+        plan = ["override", "sweep", "off", "valve", "flow", "unknown", "hot_water", "cold_boiler",
+                "failing", "failsafe", "target", "blind", "overheated", "none", "none"]
+        rng.shuffle(plan)
+        tuning_dict, state_dict = tuning_values(kind), state_values(kind)
+        points = taught(kind, tuning_dict)
+        tuning = m.Tuning(**tuning_dict)
+        loop = c.HeatingController(tuning, m.LearnedState.from_dict(state_dict, tuning))
+        for outdoor, need, wind, hour, hours in points:
+            loop.points.add(outdoor=outdoor, need=need, wind=wind, hour=hour, hours=hours)
+
+        mild = {"summer": 19.0}.get(kind, rng.uniform(-13.0, 2.0))
+        indoor = 21.0 + {"recovers": -rng.uniform(0.2, 2.5), "trapped": 0.8, "summer": 0.5,
+                         "table": rng.uniform(-0.15, 0.15)}.get(kind, rng.uniform(-0.8, 0.6))
+        wants = tuning_dict["curve_slope"] + rng.uniform(-0.25, 0.25)
+        position = state_dict["position"]
+        flow, boiler = 38.0, 68.0
+        dt = rng.choice([30.0, 300.0, 600.0, 900.0])
+        hour = rng.uniform(0.0, 24.0)
+        for index in range(cycles_per_run):
+            now = rng.choice([-5.0, 0.0, 7200.0, 100000.0]) if rng.random() < 0.02 else dt
+            hour = (hour + max(0.0, min(now, 86400.0)) / 3600.0) % 24.0
+            outdoor = mild + 2.0 * math.sin(math.pi * (hour - 9.0) / 12.0)
+            delta = 4.0 + max(0.0, flow - 25.0) * 0.2
+            supply = flow - delta + (boiler - flow + delta) * position / 100.0
+            flow += (supply - flow) * min(1.0, max(0.0, now) / 300.0)
+            needed = 21.0 + wants * max(0.0, 21.0 - outdoor)
+            indoor += (flow - needed) * max(0.0, min(now, 7200.0)) / 3600.0 * 0.02
+            sun = max(0.0, math.sin(math.pi * (hour - 7.0) / 10.0)) * 0.3 if 7.0 < hour < 17.0 else 0.0
+            values = {
+                "dt": now, "flow": round(flow + rng.uniform(-0.1, 0.1), 2), "ret": round(flow - delta, 2),
+                "outdoor": round(outdoor, 2), "indoor": round(indoor, 3), "position": round(position, 1),
+                "hour": round(hour, 3), "wind": round(rng.uniform(0.0, 8.0), 1), "sunlight": round(sun, 3),
+                "boiler": boiler if number % 2 else None, "boiler_limit": 45.0 if number % 2 else None,
+            }
+            values |= event(kind, index)
+            restart = index > 0 and rng.random() < 0.03
+            if restart:
+                saved = m.LearnedState.from_dict(loop.state.as_dict(), tuning)
+                loop = c.HeatingController(tuning, saved, points=loop.points)
+            given = dict(values)
+            temperature = given.pop("indoor")
+            given["indoor"] = [] if temperature is None else [m.SensorReading("rum", temperature)]
+            recovering = loop.state.recovering
+            out = loop.step(m.ControlInputs(**given))
+            if out.command_position is not None:
+                position = out.command_position
+            count("mode_" + out.mode)
+            for key, said in out.learning.items():
+                if said[0]:
+                    count("learnt_" + key)
+            if recovering and indoor > 21.0:
+                count("recovering_over_target")
+            if recovering and 0.0 < 21.0 - (out.indoor_fused or 0.0) < tuning.coast_comfort_band:
+                count("recovering_in_band")
+            if "table_point" in out.flags:
+                count("table_point")
+            if loop.table_steers():
+                count("table_steers")
+            rows.append([
+                number, index, restart, _stored2(values), out.mode, out.reason, out.flow_setpoint,
+                out.command_position, out.position, out.failsafe_flow, out.flow_error, out.curve_flow,
+                out.room_trim, out.override_trim, out.delta_trim, out.indoor_fused, out.indoor_slow,
+                out.outdoor_filtered, out.curve_outdoor, out.outdoor_summer, out.delta, out.delta_expected,
+                out.demand, out.effective_slope, out.effective_kp, out.heat_source, out.cold_boiler_cap,
+                "|".join(out.flags), "|".join(out.degraded), learning_cell(out)])
+        after = loop.state.as_dict()
+        sun = after.pop("sun_term")
+        sun_fit = sun.pop("fit")
+        fit = loop.table_fit
+        runs.append([number, kind, _stored2(tuning_dict), _stored2(state_dict),
+                     "|".join(",".join(_num(v) for v in point) for point in points),
+                     _stored2(after), _stored2(sun), _stored2(sun_fit),
+                     loop.points.hours_at(-8.0, 1.0), fit.slope if fit else None, loop.table_status()])
+
+    needed = {"mode_heating", "mode_warm", "mode_summer", "mode_off", "mode_emergency", "mode_hold",
+              "mode_failsafe", "table_point", "table_steers",
+              "recovering_over_target", "recovering_in_band"} | {
+        "learnt_" + key for key in (m.LEARN_CURVE, m.LEARN_SUN, m.LEARN_TABLE, m.LEARN_DELTA, m.LEARN_GAIN)}
+    print(f"{step}: körningarna " + ", ".join(f"{key} {counts[key]}" for key in sorted(counts)))
+    assert needed <= counts.keys(), f"körningarna når inte {needed - counts.keys()}"
+    write(step, "runs.csv",
+          ["run", "kind", "tuning", "stateBefore", "points", "stateAfter", "sunTermAfter", "sunFitAfter",
+           "hoursAt", "fitSlope", "tableStatus"], runs)
+    write(step, "run_cycles.csv",
+          ["run", "cycle", "restart", "inputs", "mode", "reason",
+           "flowSetpoint", "commandPosition", "position", "failsafeFlow", "flowError", "curveFlow",
+           "roomTrim", "overrideTrim", "deltaTrim", "indoorFused", "indoorSlow", "outdoorFiltered",
+           "curveOutdoor", "outdoorSummer", "delta", "deltaExpected", "demand", "effectiveSlope",
+           "effectiveKp", "heatSource", "coldBoilerCap", "flags", "degraded", "learning"], rows)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -4656,6 +4865,7 @@ def main() -> int:
     learning_and_gates(core, rng)
     table_and_gain(core, rng)
     whole_cycle(core, rng)
+    cycle_runs(core, rng)
     for step, *modules in (("01-tider", "durations"), ("02-pid", "pid"), ("03-kurvan", "curve"),
                            ("04-ventilkartan", "valvemap"), ("05-kurvtabellen", "points"),
                            ("06-skattarna", "estimators"), ("07-husmodellen", "thermal"),

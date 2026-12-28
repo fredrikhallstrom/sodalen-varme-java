@@ -818,6 +818,80 @@ class LearningTest {
     }
 
     @Nested
+    class TheExactLimits {
+
+        @Test
+        @DisplayName("Exakt på gränsen över målet, och exakt på tilloppsfelet, är grinden öppen")
+        void warmAndFlowLimitsAreInclusive() {
+            HeatingController loop = gateLoop();
+            loop.tuning.learnAfterFailsafeWarm = 0.25;
+            loop.tuning.learnAfterSunWarm = 0.25;
+            loop.tuning.learnOverTarget = 0.25;
+            loop.tuning.learnMaxFlowError = 3.0;
+            loop.state.secondsSinceFailsafe = 200.0;
+            loop.state.secondsSinceSun = 200.0;
+            loop.state.secondsOverTarget = 0.0;
+
+            expectGate("", null, loop, inputs(DT, 42.0, -5.0, 50.0), DT, 0.5, 21.25, 45.0, 50.0, SUN_RULE_LIGHT);
+        }
+
+        @Test
+        @DisplayName("En tyst givare utan vikt gör inte inomhusvärdet ofullständigt")
+        void aSilentSensorWithoutWeightDoesNotClose() {
+            HeatingController loop = gateLoop();
+            loop.out.indoorReadings.add(new FusedSensor("extra", ROLE_ROOM, null, null, 0.0));
+
+            expectGate("", null, loop, inputs(), DT, 0.5, 21.0, 45.0, 50.0, SUN_RULE_LIGHT);
+        }
+
+        @Test
+        @DisplayName("Lutningens inlärning stannar vid slope_max, i båda lärarna")
+        void theSlopeStopsAtItsHighestValue() {
+            Tuning tuning = new Tuning();
+            tuning.curveSlope = 1.875;
+            tuning.slopeMax = 2.0;
+            tuning.learnWarmTrapSeconds = 0.0;
+            tuning.learnSaturatedSeconds = 0.0;
+            LearnedState state = new LearnedState();
+            state.balanceShift = tuning.balanceShiftMin;
+            HeatingController loop = made(tuning, state);
+            loop.learnFromSaturatedOffset(1000.0, 3600.0);
+            assertClose(0.125, state.slopeTrim, "knuffen från mättnaden");
+
+            tuning.learnOffsetRate = 0.0;
+            tuning.learnBalanceScale = 0.0;
+            tuning.learnSlopeRate = 1000.0;
+            tuning.learnMinVariance = 0.0001;
+            state = new LearnedState();
+            for (double demand : new double[]{0.2, 0.4, 0.6, 0.8}) {
+                state.curveFit.add(demand, demand, 3600.0);
+            }
+            loop = made(tuning, state);
+            loop.learnOffsetAndSlope(0.5, 0.5, 3600.0);
+            assertClose(0.125, state.slopeTrim, "regressionen");
+        }
+
+        @Test
+        @DisplayName("Med känd solterm lär kurvan i solen, men deltat säger att solen stänger")
+        void theDeltaKeepsTheLightGate() {
+            HeatingController loop = gateLoop();
+            loop.tuning.learnSunTerm = true;
+            loop.state.sunTerm = taughtSunTerm();
+            loop.state.secondsSinceSun = 0.0;
+
+            loop.learn(inputs(), DT, 0.5, 21.0, 45.0, 50.0);
+
+            LearnerStatus curve = loop.out.learning.get(LEARN_CURVE);
+            assertTrue(curve.learning());
+            assertEquals("sun_off", curve.why());
+            LearnerStatus delta = loop.out.learning.get(Model.LEARN_DELTA);
+            assertNotNull(delta, "deltat ska säga varför det står still");
+            assertFalse(delta.learning());
+            assertEquals("sun", delta.why());
+        }
+    }
+
+    @Nested
     @Tag("python")
     class SameAsPython {
 
