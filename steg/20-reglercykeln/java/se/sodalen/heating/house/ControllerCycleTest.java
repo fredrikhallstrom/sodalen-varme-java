@@ -21,14 +21,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvFileSource;
 
-@DisplayName("Regulatorns hela cykel")
 class ControllerCycleTest {
 
     static HeatingController made(Tuning tuning, LearnedState state) {
@@ -170,7 +168,6 @@ class ControllerCycleTest {
     class TheWholeCycle {
 
         @Test
-        @DisplayName("Ger dimensionerande tillopp vid dimensionerande kyla")
         void givesDesignSupplyAtDesignOutdoor() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -187,7 +184,6 @@ class ControllerCycleTest {
         }
 
         @Test
-        @DisplayName("Stänger ventilen när värmningen är avstängd")
         void closesValveWhenHeatingIsDisabled() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -207,7 +203,6 @@ class ControllerCycleTest {
         }
 
         @Test
-        @DisplayName("Halva komfortbandet under målet ger halva påslaget efter en nedsänkning")
         void recoveryGainFollowsTheDistanceToTheTarget() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -223,7 +218,6 @@ class ControllerCycleTest {
         }
 
         @Test
-        @DisplayName("Över målet räknas rummet med vanlig förstärkning även när bandet är noll")
         void noRecoveryGainAboveTheTarget() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -240,7 +234,6 @@ class ControllerCycleTest {
         }
 
         @Test
-        @DisplayName("Sparläget nollställer sina klockor och sätter återhämtningen")
         void coastingResetsItsClocks() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -267,7 +260,6 @@ class ControllerCycleTest {
         }
 
         @Test
-        @DisplayName("Nödkörning avslutar sparläget, och exakt på målet är återhämtningen klar")
         void emergencyEndsTheCoastAndTheTargetTheRecovery() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -285,7 +277,6 @@ class ControllerCycleTest {
         }
 
         @Test
-        @DisplayName("Ett kallt hus som ännu stiger väntar vidare: den snabba temperaturen mot den långsamma")
         void aWarmingHouseKeepsWaiting() {
             Tuning tuning = new Tuning();
             tuning.learnTargetWaitMaxSeconds = 60.0;
@@ -369,8 +360,7 @@ class ControllerCycleTest {
         }
 
         @SuppressWarnings("unchecked")
-        @DisplayName("Femtio cykler i rad, med omstarter på vägen, ger samma svar varje cykel")
-        @ParameterizedTest(name = "körning {0}: {1}")
+        @ParameterizedTest(name = "{0}: {1}")
         @CsvFileSource(resources = "/runs.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
         void sameRun(String run, String kind, String tuningCell, String stateCell, String pointOps,

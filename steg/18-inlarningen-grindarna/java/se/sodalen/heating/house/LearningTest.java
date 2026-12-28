@@ -25,7 +25,6 @@ import static se.sodalen.heating.house.Stored.required;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -35,7 +34,6 @@ import se.sodalen.heating.curve.CurveFit;
 import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.estimate.Regression;
 
-@DisplayName("Regulatorns inlärning och grindar")
 class LearningTest {
 
     static final double DT = 30.0;
@@ -146,7 +144,6 @@ class LearningTest {
     class TheFellShort {
 
         @Test
-        @DisplayName("Kräver värmeläge, tillopp och ett fel över gränsen")
         void onlyHeatingWithAnExcessiveFlowError() {
             Tuning tuning = new Tuning();
             tuning.learnMaxFlowError = 3.0;
@@ -163,7 +160,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Använder rapporterat läge, annars regulatorns läge")
         void positionAndSavedPosition() {
             Tuning tuning = new Tuning();
             tuning.learnPositionMargin = 3.0;
@@ -179,7 +175,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Pannans cap ersätter det vanliga öppna ändläget")
         void coldBoilerCap() {
             Tuning tuning = new Tuning();
             tuning.learnPositionMargin = 2.0;
@@ -196,7 +191,6 @@ class LearningTest {
     class TheWarming {
 
         @Test
-        @DisplayName("Jämför den snabba och långsamma temperaturen per timme")
         void usesTheDifferenceBetweenFilterSpans() {
             Tuning tuning = new Tuning();
             tuning.indoorFilterSeconds = 3600.0;
@@ -209,7 +203,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Saknade värden och ett noll- eller negativt spann stänger inte väntan")
         void missingValuesAndInvalidSpanAreNotWarming() {
             Tuning tuning = new Tuning();
             tuning.indoorFilterSeconds = 3600.0;
@@ -229,7 +222,6 @@ class LearningTest {
     class TheColdHouse {
 
         @Test
-        @DisplayName("Väljer sotning, sparläge, kortfall och av i den ordningen")
         void causePriorityAndNewCauseReset() {
             Tuning tuning = new Tuning();
             tuning.learnPositionMargin = 3.0;
@@ -259,7 +251,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Håller bara den pågående orsaken på noll medan huset är kallt")
         void holdsEachCauseClockAtZero() {
             for (String cause : List.of("sweep", "coast", "shortfall", "off")) {
                 Tuning tuning = new Tuning();
@@ -287,7 +278,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Målet släpper direkt; maxväntan kräver dessutom att huset har slutat stiga")
         void targetAndLongestWait() {
             Tuning tuning = new Tuning();
             tuning.learnTargetWaitMaxSeconds = 120.0;
@@ -322,7 +312,6 @@ class LearningTest {
     class TheEvidenceGate {
 
         @Test
-        @DisplayName("Saknat inomhus, ofullständig givare, utomhus och överstyrning")
         void sensorAndOverrideGates() {
             HeatingController loop = gateLoop();
             ControlInputs input = inputs();
@@ -345,7 +334,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("En stängd grind tidigare i ordningen vinner")
         void firstClosedGateWins() {
             HeatingController loop = gateLoop();
             ControlInputs input = inputs();
@@ -369,7 +357,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Varje väntan är stängd före sin gräns och öppen på gränsen")
         void waitBoundaries() {
             HeatingController loop = gateLoop();
             ControlInputs input = inputs();
@@ -406,7 +393,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Pannans återvärme, solen och övertemperatur har sina egna tak")
         void warmAndSunWaits() {
             HeatingController loop = gateLoop();
             ControlInputs input = inputs();
@@ -435,7 +421,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Solregler jämförs med värde, och null solvärme blir noll")
         void sunRulesAndNullHeat() {
             HeatingController loop = gateLoop();
             ControlInputs input = inputs();
@@ -449,7 +434,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Demand, leverans och ventilens arbetsområde stänger sist")
         void demandFlowAndValveGates() {
             HeatingController loop = gateLoop();
             ControlInputs input = inputs();
@@ -473,7 +457,6 @@ class LearningTest {
     class TheMayLearn {
 
         @Test
-        @DisplayName("GatesOpen bortser från knappen; mayLearn kräver den")
         void separatesEvidenceFromEnable() {
             Tuning tuning = new Tuning();
             tuning.learnEnabled = false;
@@ -493,7 +476,6 @@ class LearningTest {
     class TheRaiseCurveAt {
 
         @Test
-        @DisplayName("En positiv korrigering över balansen mäts en grad under den")
         void positiveSupplyUsesTheColdSideOfTheBalance() {
             Tuning tuning = new Tuning();
             tuning.learnBalanceScale = 3.0;
@@ -526,7 +508,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Lutningen står still när slopeToo är falskt, men dess vikt finns kvar")
         void balanceOnlyUsesTheFullRoom() {
             Tuning tuning = new Tuning();
             tuning.learnBalanceScale = 3.0;
@@ -556,7 +537,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("En negativ korrigering flyttar inte utetemperaturen till balansens kalla sida")
         void negativeSupplyOnFlatSideDoesNothing() {
             HeatingController loop = made();
             double balance = loop.balance();
@@ -574,7 +554,6 @@ class LearningTest {
     class TheRegression {
 
         @Test
-        @DisplayName("levelFit får noll klocktid så att äldre nivåprov inte bleknar")
         void levelFitDoesNotFadeWithTheCycle() {
             Tuning tuning = new Tuning();
             tuning.learnBalanceScale = 0.0;
@@ -592,7 +571,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Lutningen kräver en identifierbar regression")
         void slopeWaitsForWeatherVariation() {
             Tuning tuning = new Tuning();
             tuning.learnBalanceScale = 0.0;
@@ -618,7 +596,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Lutningssteget roterar kurvan kring medelvädret")
         void slopeChangeDoesNotMoveTheMeanOperatingPoint() {
             Tuning tuning = new Tuning();
             tuning.learnBalanceScale = 3.0;
@@ -648,7 +625,6 @@ class LearningTest {
     class TheSaturatedBalance {
 
         @Test
-        @DisplayName("Utan både stopp och varmstopp nollas mättnadsklockan")
         void requiresLowerStopAndWarmHouse() {
             Tuning tuning = new Tuning();
             tuning.learnWarmTrapSeconds = 100.0;
@@ -667,7 +643,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("En timmes mättnad ger en knuff och nollställer klockan")
         void oneNudgeAtTheBoundary() {
             Tuning tuning = new Tuning();
             tuning.learnWarmTrapSeconds = 100.0;
@@ -686,7 +661,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("En halv timme är en halv knuff, inte heltalsdivision")
         void partialHourIsFractional() {
             Tuning tuning = new Tuning();
             tuning.learnWarmTrapSeconds = 100.0;
@@ -709,7 +683,6 @@ class LearningTest {
     class TheTableStatus {
 
         @Test
-        @DisplayName("Statusarna svarar i den ordning de ska åtgärdas")
         void statusOrderAndSteering() {
             Tuning tuning = new Tuning();
             tuning.tableLearning = false;
@@ -735,7 +708,6 @@ class LearningTest {
     class TheLearn {
 
         @Test
-        @DisplayName("En stängd grind och avstängd inlärning lär inte kurvan")
         void gateAndSwitchReasons() {
             Tuning tuning = new Tuning();
             tuning.learnSunTerm = false;
@@ -760,7 +732,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Timmar räknas när tabellen styr och när kurvan lär")
         void hoursCountInBothLearningBranches() {
             Tuning tuning = new Tuning();
             tuning.learnSunTerm = false;
@@ -788,7 +759,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Solens kända del dras av medan kurvan kan lära förbi ljusgrinden")
         void removesKnownSunErrorAndReportsSunOff() {
             Tuning tuning = new Tuning();
             tuning.learnSunError = 10.0;
@@ -821,7 +791,6 @@ class LearningTest {
     class TheExactLimits {
 
         @Test
-        @DisplayName("Exakt på gränsen över målet, och exakt på tilloppsfelet, är grinden öppen")
         void warmAndFlowLimitsAreInclusive() {
             HeatingController loop = gateLoop();
             loop.tuning.learnAfterFailsafeWarm = 0.25;
@@ -836,7 +805,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("En tyst givare utan vikt gör inte inomhusvärdet ofullständigt")
         void aSilentSensorWithoutWeightDoesNotClose() {
             HeatingController loop = gateLoop();
             loop.out.indoorReadings.add(new FusedSensor("extra", ROLE_ROOM, null, null, 0.0));
@@ -845,7 +813,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Lutningens inlärning stannar vid slope_max, i båda lärarna")
         void theSlopeStopsAtItsHighestValue() {
             Tuning tuning = new Tuning();
             tuning.curveSlope = 1.875;
@@ -872,7 +839,6 @@ class LearningTest {
         }
 
         @Test
-        @DisplayName("Med känd solterm lär kurvan i solen, men deltat säger att solen stänger")
         void theDeltaKeepsTheLightGate() {
             HeatingController loop = gateLoop();
             loop.tuning.learnSunTerm = true;
@@ -929,7 +895,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/fell_short.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Känner igen när värmekällan inte räcker")
         void sameFellShort(String name, String tuningCell, String mode, String flowSetpoint, String flow,
                            String position, String statePosition, String cap, String expected) {
             Tuning tuning = tuning(tuningCell);
@@ -948,7 +913,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/warming.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Känner igen när huset fortfarande blir varmare")
         void sameWarming(String name, String indoor, String indoorSlow, String indoorSeconds,
                          String indoorSlowSeconds, String warmingRate, String expected) {
             Tuning tuning = new Tuning();
@@ -962,7 +926,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/cold_until_target.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Håller klockan för det kalla huset")
         void sameColdUntilTarget(String name, String tuningCell, String stateBefore, String mode,
                                  String sweeping, String dt, String indoor, String indoorSlow,
                                  String flowSetpoint, String cap, String flow, String position, String stateAfter) {
@@ -985,7 +948,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/evidence_gate.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Stänger den första grind som saknar belägg")
         void sameEvidenceGate(String name, String tuningCell, String stateCell, String sunTermCell,
                               String sunHeat, String partial, String dt, String demand, String indoorSlow,
                               String flowSetpoint, String position, String flow, String outdoor,
@@ -1018,7 +980,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/raise_curve_at.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Delar korrigeringen mellan balans och lutning")
         void sameRaiseCurveAt(String tuningCell, String balanceBefore, String slopeBefore, String outdoor,
                               String supply, String slopeToo, String balanceAfter, String slopeAfter) {
             Tuning tuning = tuning(tuningCell);
@@ -1036,7 +997,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/learn_offset_and_slope.csv", delimiter = ';', numLinesToSkip = 1,
                 nullValues = "", ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Lär balans och lutning ur regressionerna")
         void sameLearnOffsetAndSlope(String name, String tuningCell, String curveBefore, String levelBefore,
                                      String demand, String error, String dt, String balanceShift, String slopeTrim,
                                      String curveAfter, String levelAfter) {
@@ -1057,7 +1017,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/learn_from_saturated_offset.csv", delimiter = ';', numLinesToSkip = 1,
                 nullValues = "", ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Lär lutningen när balansen stått i stopp")
         void sameLearnFromSaturatedOffset(String name, String tuningCell, String stateBefore, String error,
                                           String dt, String slopeTrim, String secondsSaturated) {
             Tuning tuning = tuning(tuningCell);
@@ -1073,7 +1032,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/table_status.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Rapporterar varför tabellen får eller inte får styra")
         void sameTableStatus(String name, String tuningCell, String fitState, String expectedStatus,
                              String expectedSteers) {
             Tuning tuning = tuning(tuningCell);
@@ -1089,7 +1047,6 @@ class LearningTest {
         @ParameterizedTest
         @CsvFileSource(resources = "/learn.csv", delimiter = ';', numLinesToSkip = 1, nullValues = "",
                 ignoreLeadingAndTrailingWhitespace = false, maxCharsPerColumn = 65536)
-        @DisplayName("Samordnar grindar, solterm och kurvlärning")
         void sameLearn(String name, String tuningCell, String stateBefore, String stateAfter,
                        String sunTermBefore, String sunTermAfter, String sunHeatBefore, String sunHeatAfter,
                        String sunny, String tableFit, String dt, String demand, String indoorSlow,

@@ -10,14 +10,11 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("Home Assistants skuggkälla")
 class HomeAssistantClientTest {
 
     @Test
-    @DisplayName("Hämtar en cykel med bearer-token utan att skriva till HA")
     void fetchesAnAuthenticatedSnapshot() throws Exception {
         AtomicReference<String> method = new AtomicReference<>();
         AtomicReference<String> authorization = new AtomicReference<>();
@@ -66,7 +63,6 @@ class HomeAssistantClientTest {
     }
 
     @Test
-    @DisplayName("Ett nej från HA blir ett IOException, inte en tom cykel")
     void aRefusalIsAnError() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {

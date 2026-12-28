@@ -35,8 +35,10 @@ Python version lives (`heating/`); read it when you need the original.
 1. Write them when he is close to the step, against the Python version as it
    is then. The roadmap and each step's state are in `README.md`.
 2. Translate the Python tests where there are some; where there are none,
-   write them from the code. Swedish in what he reads (`STEG.md`, display
-   names), as the rest of the repository.
+   write them from the code. Swedish in what he reads
+   (`STEG.md`, a `@ParameterizedTest(name = ...)`), as the rest of the
+   repository. The tests themselves show their English method name, grouped
+   in `@Nested` classes such as `TheCoast`: no `@DisplayName`.
 3. The answer files come from the Python code with a fixed seed:
    `python3 verktyg/facit.py <path to heating/ in sodalen-router-system>`.
 4. **Check the tests against a reference solution of your own, kept outside

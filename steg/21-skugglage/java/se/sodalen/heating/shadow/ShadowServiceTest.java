@@ -16,14 +16,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvFileSource;
 
-@DisplayName("Skuggtjänsten")
 class ShadowServiceTest {
 
     private static ShadowDataSource source(ShadowCycle... cycles) {
@@ -77,7 +75,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("Samma cykel en gång till är fortfarande färsk och räknas inte om")
     void doesNotReplayADuplicateCycle() {
         ShadowCycle cycle = designCycle(1);
         try (ShadowService service = new ShadowService(source(cycle, cycle), new TestClock().at(5))) {
@@ -93,7 +90,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("En cykel är färsk till och med 90 sekunder och gammal efter det")
     void becomesStaleAfterNinetySeconds() {
         TestClock clock = new TestClock();
         try (ShadowService service = new ShadowService(source(designCycle(1)), clock)) {
@@ -108,7 +104,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("En ny cykel, eller samma nummer från en omstartad HA, räknas")
     void replaysANewCycleOrANewInstance() {
         ShadowCycle first = designCycle(1);
         ShadowCycle second = designCycle(2);
@@ -125,7 +120,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("Skillnaden är Java minus Python, och saknas där ett värde saknas")
     void differencesAreJavaMinusReference() {
         ShadowCycle cycle = designCycle(1);
         Map<String, Object> output = new HashMap<>(cycle.pythonOutput());
@@ -144,7 +138,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("Tuningen och det lärda tillståndet före cykeln återställs innan Java räknar")
     void restoresTheTuningAndTheLearnedState() {
         ShadowCycle cycle = designCycle(1);
         ShadowCycle taught = new ShadowCycle(1, cycle.sourceInstanceId(), 1, cycle.sampledAt(),
@@ -160,7 +153,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("När HA inte svarar står de senaste värdena kvar, med felet i klartext")
     void keepsTheLastValuesWhenTheSourceFails() {
         Queue<ShadowCycle> queue = new ArrayDeque<>(List.of(designCycle(7)));
         ShadowDataSource source = () -> {
@@ -185,7 +177,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("Ett okänt format räknas inte utan ger status error")
     void refusesAnUnknownSchema() {
         ShadowCycle cycle = designCycle(1);
         try (ShadowService service = new ShadowService(
@@ -201,7 +192,6 @@ class ShadowServiceTest {
     }
 
     @Test
-    @DisplayName("Lyssnaren får samma snapshot som latest visar")
     void tellsTheListener() {
         List<ShadowSnapshot> heard = new ArrayList<>();
         try (ShadowService service = new ShadowService(source(designCycle(1)), new TestClock())) {
@@ -221,7 +211,6 @@ class ShadowServiceTest {
 
         @ParameterizedTest
         @CsvFileSource(resources = "/shadow-cycle.csv", delimiter = ';', numLinesToSkip = 1)
-        @DisplayName("Återspelar samma Pythoncykel med dess indata och tillstånd")
         void comparesTheSameCycle(
                 String name,
                 long cycleId,

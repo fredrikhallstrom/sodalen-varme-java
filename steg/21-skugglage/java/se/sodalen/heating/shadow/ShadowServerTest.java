@@ -12,10 +12,8 @@ import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-@DisplayName("Skuggtjänstens API")
 class ShadowServerTest {
 
     private static ShadowSnapshot snapshot(long cycleId) {
@@ -28,7 +26,6 @@ class ShadowServerTest {
     }
 
     @Test
-    @DisplayName("REST ger den senast publicerade snapshoten")
     void servesLatestSnapshotOverRest() throws Exception {
         try (ShadowServer server = new ShadowServer(0)) {
             server.publish(snapshot(7));
@@ -50,7 +47,6 @@ class ShadowServerTest {
     }
 
     @Test
-    @DisplayName("WebSocket får samma JSON som REST vid en ny cykel")
     void publishesRestSnapshotToWebSocket() throws Exception {
         try (ShadowServer server = new ShadowServer(0)) {
             server.publish(snapshot(7));

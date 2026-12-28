@@ -14,7 +14,6 @@ import static se.sodalen.heating.house.Stored.required;
 
 import java.util.List;
 import java.util.Locale;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -28,7 +27,6 @@ import se.sodalen.heating.curve.Rules;
 import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.valve.ValveMap;
 
-@DisplayName("Regulatorns tabell och förstärkning")
 class TableAndGainTest {
 
     static HeatingController made(Tuning tuning, LearnedState state) {
@@ -58,7 +56,6 @@ class TableAndGainTest {
     class TheDeltaCalibration {
 
         @Test
-        @DisplayName("Lär deltats skala från ett stabilt och läsbart prov")
         void learnsExpectedDeltaScale() {
             Tuning tuning = new Tuning();
             tuning.deltaSettleSeconds = 0.0;
@@ -82,7 +79,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Säger varför deltats skala inte kan läras utan retur")
         void reportsMissingReturn() {
             HeatingController loop = made(new Tuning(), new LearnedState());
 
@@ -101,7 +97,6 @@ class TableAndGainTest {
     class TheTablePoints {
 
         @Test
-        @DisplayName("Samlar en punkt när stabilitetsklockan når gränsen")
         void collectsPointAtSteadyThreshold() {
             Tuning tuning = new Tuning();
             tuning.tableSteadySeconds = 60.0;
@@ -129,7 +124,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Nollställer väntan när innetemperaturen är utanför bandet")
         void resetsSteadyClockOffTarget() {
             Tuning tuning = new Tuning();
             LearnedState state = new LearnedState();
@@ -150,7 +144,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Beräknar om tabellens anpassning när intervallet gått")
         void refreshesFitAfterInterval() {
             Tuning tuning = new Tuning();
             tuning.tableFitSeconds = 60.0;
@@ -174,7 +167,6 @@ class TableAndGainTest {
     class TheTableSteering {
 
         @Test
-        @DisplayName("Flyttar lutningen högst ett dagssteg mot tabellen")
         void limitsDailySlopeStep() {
             Tuning tuning = new Tuning();
             tuning.tableNumberPerDay = 0.1;
@@ -195,7 +187,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Flyttar inte kurvan när tiden är noll eller anpassningen inte styr")
         void doesNotSteerWithoutTimeOrSteerableFit() {
             Tuning tuning = new Tuning();
             LearnedState state = new LearnedState();
@@ -215,7 +206,6 @@ class TableAndGainTest {
     class TheGainLearner {
 
         @Test
-        @DisplayName("Mäter förstärkningen ur stabila ventil- och tilloppsprov")
         void learnsGainFromRegression() {
             Tuning tuning = new Tuning();
             LearnedState state = new LearnedState();
@@ -234,7 +224,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Avvisar ett prov när flödet inte följer börvärdet")
         void rejectsUnsettledFlow() {
             HeatingController loop = made(new Tuning(), new LearnedState());
 
@@ -285,7 +274,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Ett hus att lita på ger dygnets och nattens balans")
         void aTrustedHouseGivesItsBalances() {
             HeatingController loop = fitted(nights(600.0), null, null);
 
@@ -296,7 +284,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Ett hus med för lite data ger ingen balans, även om modellen har en")
         void aDistrustedHouseGivesNone() {
             HeatingController loop = fitted(nights(24.0), null, null);
 
@@ -306,7 +293,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Anpassningen får husets balans, inom balansens gränser räknade från rumsmålet")
         void theFitUsesTheBalanceWithinItsLimits() {
             HouseModel house = nights(600.0);
             double shift = house.nightBalance(21.0).outdoor() - 21.0;
@@ -318,7 +304,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Medelfelet får vara exakt så stort som tilliten, och halva dygnet ger halva steget")
         void trustIsInclusiveAndTheStepFollowsTheTime() {
             Tuning tuning = new Tuning();
             tuning.tableBalanceFromHouse = true;
@@ -340,7 +325,6 @@ class TableAndGainTest {
     class TheExactLimits {
 
         @Test
-        @DisplayName("Tabellen lyfter inte lutningen över slope_max och rör ingenting när tiden står still")
         void steeringLimits() {
             Tuning tuning = new Tuning();
             tuning.curveSlope = 1.875;
@@ -358,7 +342,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Exakt på bandet runt målet lärs deltats skala")
         void theColdGuardIsInclusive() {
             Tuning tuning = new Tuning();
             tuning.deltaSettleSeconds = 0.0;
@@ -375,7 +358,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Exakt på inne- och utebanden är huset stilla nog för en punkt")
         void theSteadyBandsAreInclusive() {
             Tuning tuning = new Tuning();
             tuning.tableSteadySeconds = 30.0;
@@ -394,7 +376,6 @@ class TableAndGainTest {
         }
 
         @Test
-        @DisplayName("Förstärkningen lärs exakt en grad från börvärdet och exakt när väntan är slut")
         void theGainLimitsAreInclusive() {
             Tuning tuning = new Tuning();
             tuning.learnAfterOverrideSeconds = 100.0;
