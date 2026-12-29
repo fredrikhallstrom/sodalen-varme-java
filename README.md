@@ -103,7 +103,7 @@ höjer du siffran, och då kommer nästa stegs tester med. Varje stegmapp har:
 | 20 | Regulatorn: hela cykeln, sluten slinga och persistens | `controller.py` | tester klara |
 | 21 | Skuggläge: tjänst på sodalenservern som jämför med HA live. REST genomgående (mot HA och i tjänstens eget API), WebSocket för liveuppdatering medan appen är öppen | | klart |
 | 22 | Hela tillståndet: husmodellen, ventilkartan, kurvtabellen och alla mätvärden läses in, så att skuggläget räknar från samma läge som Python | `points.py`, `valvemap.py`, `thermal.py`, `model.py` | klart |
-| 23 | Programmet: inställningarna ur miljövariabler och en `main` som kopplar ihop klienten, tjänsten och servern | | tester klara |
+| 23 | Programmet: inställningarna ur miljövariabler och en `main` som kopplar ihop klienten, tjänsten och servern | | klart |
 | 24 | Snabbkurs i Swift och SwiftUI, utifrån Java: typer och optionals, struct mot class, async/await, hur en vy ritas om, URLSession och WebSocket | | |
 | 25 | Appen (du skriver Swiftkoden själv): värmesidan i SodalenApp läser portens REST-API och får liveuppdatering över WebSocket medan den är öppen | | |
 
