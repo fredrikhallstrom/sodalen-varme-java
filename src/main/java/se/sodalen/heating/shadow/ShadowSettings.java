@@ -37,7 +37,7 @@ public record ShadowSettings(URI homeAssistant, String token, String circuit, in
         try {
             port = Integer.parseInt(portText);
             if (port < 0 || port > 65535) {
-                throw new IllegalArgumentException("SHADOW_PORT måste vara mellan 1-65536");
+                throw new IllegalArgumentException("SHADOW_PORT måste vara mellan 1-65535");
             }
         } catch (NumberFormatException e) {
             throw new IllegalPortFormatException("SHADOW_PORT inte ett heltal: " + environment.get("SHADOW_PORT"));
