@@ -189,4 +189,4 @@ WebSocket.
   `learned`.
 - **HA-tjänsten** `get_shadow_cycle` finns inte i Pythonintegrationen än.
   Testerna använder localhost och påhittade cykler; inget anropar huset.
-- **En `main`** som kopplar ihop de tre delarna.
+- **En `main`** som kopplar ihop de tre delarna: steg 23.
