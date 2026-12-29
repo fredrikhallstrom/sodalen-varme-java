@@ -5,6 +5,7 @@ import se.sodalen.heating.estimate.Ewma;
 import se.sodalen.heating.estimate.Fit;
 import se.sodalen.heating.forecast.Ensemble;
 import se.sodalen.heating.forecast.Forecasts;
+import se.sodalen.heating.helper.Parsing;
 import se.sodalen.heating.pid.Pid;
 import se.sodalen.heating.pid.PidGains;
 import se.sodalen.heating.pid.PidResult;
@@ -1982,5 +1983,10 @@ public class HeatingController {
     }                   // step
 
     public void restoreRuntime(Map<String, ?> runtime) {
+        if (runtime.get("starved") instanceof Boolean starved) {
+            this.starved = starved;
+        }
+
+        burnerLeadSeconds(Parsing.asOptionalFloat(runtime.get("burner_lead")));
     }                   // starved och burner_lead, som inte ligger i LearnedState; det som saknas ändrar ingenting
 }

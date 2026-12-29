@@ -1,14 +1,10 @@
 package se.sodalen.heating.house;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-
 import se.sodalen.heating.estimate.MultiRegression;
 import se.sodalen.heating.estimate.Prior;
 import se.sodalen.heating.helper.Parsing;
+
+import java.util.*;
 
 // Byggnaden, anpassad efter sitt eget beteende: hur fort den svalnar när ingen värmer den, hur
 
@@ -30,14 +26,18 @@ public final class HouseModel {
     private double sinceSteady;
     private boolean lossOnFloor;
 
-    public HouseModel() {
-        this.fit = Thermal.houseFit(Thermal.DEFAULT_HORIZON_SECONDS);
-        this.steadyFit = Thermal.steadyFit(Thermal.DEFAULT_HORIZON_SECONDS);
-        this.nightFit = Thermal.nightFit(Thermal.DEFAULT_HORIZON_SECONDS);
+    private HouseModel(MultiRegression fit, MultiRegression steadyFit, MultiRegression nightFit) {
+        this.fit = fit;
+        this.steadyFit = steadyFit;
+        this.nightFit = nightFit;
         this.window = new double[7];
         this.day = new ArrayList<>();
         this.dayTotals = new double[7];
         this.stretch = new double[7];
+    }                   // houseFit, steadyFit och nightFit med sina priorer och golv; allt annat tomt
+
+    public HouseModel() {
+        this(Thermal.houseFit(Thermal.DEFAULT_HORIZON_SECONDS), Thermal.steadyFit(Thermal.DEFAULT_HORIZON_SECONDS), Thermal.nightFit(Thermal.DEFAULT_HORIZON_SECONDS));
     }                   // houseFit, steadyFit och nightFit med DEFAULT_HORIZON_SECONDS; allt annat tomt
 
     public MultiRegression fit() {
@@ -360,7 +360,7 @@ public final class HouseModel {
             return null;
         }
 
-        Double reach = night().reach(new double[] {1.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+        Double reach = night().reach(new double[]{1.0, 0.0, 0.0, 0.0, 0.0, 0.0});
         double sigma = night().inSampleSigma();
 
         if (reach == null || !Double.isFinite(sigma)) {
@@ -467,12 +467,54 @@ public final class HouseModel {
         );
     }                   // hur länge huset håller sig över golvet med värmen av
 
+    private static double[] numbers(Object value, int size) {
+        double[] result = new double[size];
+        if (value instanceof List<?> list && list.size() == size) {
+            for (int i = 0; i < size; i++) {
+                result[i] = Parsing.asFloat(list.get(i), 0.0);
+            }
+        }
+        return result;
+    }
+
     public static HouseModel fromDict(Map<String, ?> data, double horizonSeconds) {
-        HouseModel houseModel = new HouseModel();
-        houseModel.sinceSteady = Parsing.asOptionalFloat(data.get("sinceSteady"));
-        houseModel.secondsSinceSample = Parsing.asOptionalFloat(data.get("secondsSinceSample"));
-        houseModel.lastIndoor = Parsing.asOptionalFloat(data.get("lastIndoor"));
-        houseModel.observedHours = Parsing.asOptionalFloat(data.get("observedHours"));
+
+        MultiRegression fit = MultiRegression.fromDict(
+                Parsing.asMapping(data.get("fit")), Thermal.REGRESSORS, horizonSeconds
+        );
+        fit.configure(Thermal.DEFAULT_PRIORS, Thermal.HOUSE_FLOORS);
+
+        MultiRegression steady = MultiRegression.fromDict(
+                Parsing.asMapping(data.get("steady")), Thermal.STEADY_REGRESSORS, horizonSeconds
+        );
+        steady.configure(Map.of(), Thermal.STEADY_FLOORS);
+
+        MultiRegression night = MultiRegression.fromDict(
+                Parsing.asMapping(data.get("night")), Thermal.NIGHT_REGRESSORS, horizonSeconds
+        );
+        night.configure(Map.of(), Thermal.NIGHT_FLOORS);
+
+        HouseModel houseModel = new HouseModel(fit, steady, night);
+
+        houseModel.sinceSteady = Parsing.asFloat(data.get("since_steady"), 0.0);
+        houseModel.secondsSinceSample = Parsing.asFloat(data.get("seconds_since_sample"), 0.0);
+        houseModel.lastIndoor = Parsing.asOptionalFloat(data.get("last_indoor"));
+        houseModel.observedHours = houseModel.fit.weight() <= 0 ? 0.0 : Parsing.asFloat(data.get("observed_hours"), 0.0);
+        houseModel.window = numbers(data.get("window"), 7);
+        houseModel.stretch = numbers(data.get("stretch"), 7);
+
+        if (data.get("day") instanceof List<?>) {
+            for (Object item : (List<?>) data.get("day")) {
+                if (item instanceof List<?> list && list.size() == 8) {
+                    double[] intervals = numbers(item, 8);
+                    houseModel.day.add(intervals);
+                    for (int i = 0; i < 7; i++) {
+                        houseModel.dayTotals[i] += intervals[i];
+                    }
+                }
+            }
+        }
+
 
         return houseModel;
     }                   // de tre anpassningarna med sina priorer och golv, summorna och klockorna; det som saknas är som i en ny modell

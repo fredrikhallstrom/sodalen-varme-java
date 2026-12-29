@@ -1,7 +1,9 @@
 package se.sodalen.heating.shadow;
 
+import se.sodalen.heating.curve.PointTable;
 import se.sodalen.heating.helper.Parsing;
 import se.sodalen.heating.house.*;
+import se.sodalen.heating.valve.ValveMap;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -94,8 +96,13 @@ public class ShadowService implements AutoCloseable {
         Tuning tuning = Model.tuningFromDict(cycle.tuning());
         LearnedState state = LearnedState.fromDict(Parsing.asMapping(cycle.stateBefore().get("learned")), tuning);
 
-        HeatingController controller = new HeatingController(tuning, state, null, null, null, null);
-        ControlInputs inputs = controlInputs(cycle.inputs());
+        HouseModel house = HouseModel.fromDict(Parsing.asMapping(cycle.stateBefore().get("house")), tuning.thermalHorizonSeconds);
+        ValveMap valveMap = ValveMap.fromDict(Parsing.asMapping(cycle.stateBefore().get("valve_map")));
+        PointTable curve = PointTable.fromDict(Parsing.asMapping(cycle.stateBefore().get("points")));
+
+        HeatingController controller = new HeatingController(tuning, state, house, null, valveMap, curve);
+        ControlInputs inputs = ControlInputs.fromDict(cycle.inputs());
+        controller.restoreRuntime(Parsing.asMapping(cycle.stateBefore().get("runtime")));
 
         ControlOutput output = controller.step(inputs);
         ShadowValues javaValues = javaValues(inputs, output);
@@ -153,27 +160,6 @@ public class ShadowService implements AutoCloseable {
                 (List<String>) python.get("flags"),
                 (List<String>) python.get("degraded")
         );
-    }
-
-
-    private static ControlInputs controlInputs(Map<String, Object> values) {
-        ControlInputs inputs = new ControlInputs(Parsing.asOptionalFloat(values.get("dt")));
-        inputs.flow = Parsing.asOptionalFloat(values.get("flow"));
-        inputs.ret = Parsing.asOptionalFloat(values.get("ret"));
-        inputs.outdoor = Parsing.asOptionalFloat(values.get("outdoor"));
-        inputs.position = Parsing.asOptionalFloat(values.get("position"));
-        inputs.hour = Parsing.asOptionalFloat(values.get("hour"));
-
-        if (values.get("indoor") instanceof List<?> sensors) {
-            for (Object item : sensors) {
-                Map<String, ?> sensor = Parsing.asMapping(item);
-                String key = String.valueOf(sensor.get("key"));
-                Double temperature = Parsing.asOptionalFloat(sensor.get("temperature"));
-                inputs.indoor.add(new SensorReading(key, temperature));
-            }
-        }
-
-        return inputs;
     }
 
     private static ShadowValues javaValues(ControlInputs inputs, ControlOutput output) {
