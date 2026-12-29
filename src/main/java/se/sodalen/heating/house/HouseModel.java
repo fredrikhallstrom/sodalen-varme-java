@@ -8,6 +8,7 @@ import java.util.Map;
 
 import se.sodalen.heating.estimate.MultiRegression;
 import se.sodalen.heating.estimate.Prior;
+import se.sodalen.heating.helper.Parsing;
 
 // Byggnaden, anpassad efter sitt eget beteende: hur fort den svalnar när ingen värmer den, hur
 
@@ -467,6 +468,12 @@ public final class HouseModel {
     }                   // hur länge huset håller sig över golvet med värmen av
 
     public static HouseModel fromDict(Map<String, ?> data, double horizonSeconds) {
-        return null;
+        HouseModel houseModel = new HouseModel();
+        houseModel.sinceSteady = Parsing.asOptionalFloat(data.get("sinceSteady"));
+        houseModel.secondsSinceSample = Parsing.asOptionalFloat(data.get("secondsSinceSample"));
+        houseModel.lastIndoor = Parsing.asOptionalFloat(data.get("lastIndoor"));
+        houseModel.observedHours = Parsing.asOptionalFloat(data.get("observedHours"));
+
+        return houseModel;
     }                   // de tre anpassningarna med sina priorer och golv, summorna och klockorna; det som saknas är som i en ny modell
 }

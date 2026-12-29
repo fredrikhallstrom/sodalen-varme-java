@@ -1,5 +1,9 @@
 package se.sodalen.heating.house;
 
+import se.sodalen.heating.helper.Parsing;
+
+import javax.swing.*;
+import java.net.PasswordAuthentication;
 import java.util.Map;
 // En inomhusgivare som regleringen ser den. temperature null = svarar inte. offset är den fasta
 // kalibreringen (det enda självinlärningen inte kan hitta själv), stratification dras av per K av
@@ -32,6 +36,32 @@ public record SensorReading(String key, Double temperature, String role, double 
     }
 
     public static SensorReading fromDict(Map<String, ?> data) {
-        return null;
+        String key = (String) data.get("key");
+        Double temperature = Parsing.asOptionalFloat(data.get("temperature"));
+        String role = Model.ROLE_ROOM;
+        if (data.get("role") instanceof String string) {
+            if (!string.isBlank()) {
+                role = string;
+            }
+        }
+        double weight = Parsing.asFloat(data.get("weight"), 1.0);
+        double offset = Parsing.asFloat(data.get("offset"), 0.0);
+        double stratification = Parsing.asFloat(data.get("stratification"), 0.0);
+        Double maxAge = Parsing.asOptionalFloat(data.get("max_age"));
+        boolean active = !Boolean.FALSE.equals(data.get("active"));
+        boolean featured = Boolean.TRUE.equals(data.get("featured"));
+
+
+        return new SensorReading(
+                key,
+                temperature,
+                role,
+                weight,
+                offset,
+                stratification,
+                maxAge,
+                active,
+                featured
+        );
     }                   // key, temperature, role, weight, offset, stratification, max_age, active, featured; det som saknas har standardvärdet
 }

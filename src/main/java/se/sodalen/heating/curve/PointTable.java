@@ -1,10 +1,8 @@
 package se.sodalen.heating.curve;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
+import se.sodalen.heating.helper.Parsing;
+
+import java.util.*;
 
 // Kurvtabellen: vad huset behövde, per två grader ute och sex timmar av dygnet.
 
@@ -169,6 +167,35 @@ public final class PointTable {
     }
 
     public static PointTable fromDict(Map<String, ?> data) {
-        return null;
+        PointTable pointTable = new PointTable();
+
+        for (Map.Entry<String, ?> entry : data.entrySet()) {
+            String[] parts = entry.getKey().split(":");
+
+            if (parts.length != 2) {
+                continue;
+            }
+
+            int index;
+            int dayPart;
+            try {
+                index = Integer.parseInt(parts[0]);
+                dayPart = Integer.parseInt(parts[1]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+
+            if (SECTORS <= dayPart || dayPart < 0) {
+                continue;
+            }
+
+            Cell cell = Cell.fromDict(Parsing.asMapping(entry.getValue()));
+
+
+            Key key = new Key(index, dayPart);
+            pointTable.cells.put(key, cell);
+        }
+
+        return pointTable;
     }                   // {"-4:2": {cell}}: nyckeln är fack:dygnsdel; en tom karta ger en tom tabell
 }
