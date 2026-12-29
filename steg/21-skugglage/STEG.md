@@ -187,7 +187,7 @@ WebSocket.
 
 - **Resten av `stateBefore`** läses in i steg 22. Testerna här kräver bara
   `learned`.
-- **HA-tjänsten** `get_shadow_cycle` är skriven och testad i Pythonrepot men
-  inte utlagd i huset än. Testerna här använder localhost och påhittade
+- **HA-tjänsten** `get_shadow_cycle` är utlagd i huset sedan 2026-12-29.
+  Testerna här använder localhost och påhittade
   cykler; inget anropar huset.
 - **En `main`** som kopplar ihop de tre delarna: steg 23.

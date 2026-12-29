@@ -1,6 +1,7 @@
 plugins {
     id 'java'
     id 'application'
+    alias libs.plugins.spring.boot
 }
 
 group = 'se.sodalen'
@@ -21,8 +22,19 @@ application {
     mainClass = 'se.sodalen.heating.shadow.ShadowApp'
 }
 
+// ./gradlew bootRun och bootJar kör Springversionen (steg 24). Utan de här
+// raderna tar de huvudklassen från application ovanför.
+tasks.named('bootRun') { mainClass = 'se.sodalen.heating.shadow.ShadowApplication' }
+tasks.named('bootJar') { mainClass = 'se.sodalen.heating.shadow.ShadowApplication' }
+
 dependencies {
     implementation libs.javalin
+
+    // Spring Boot bestämmer versionerna på sina egna delar.
+    implementation platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES)
+    implementation libs.spring.boot.starter.webmvc
+    implementation libs.spring.boot.starter.websocket
+    testImplementation libs.spring.boot.starter.webmvc.test
 
     testImplementation platform(libs.junit.bom)
     testImplementation libs.junit.jupiter

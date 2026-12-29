@@ -104,8 +104,9 @@ höjer du siffran, och då kommer nästa stegs tester med. Varje stegmapp har:
 | 21 | Skuggläge: tjänst på sodalenservern som jämför med HA live. REST genomgående (mot HA och i tjänstens eget API), WebSocket för liveuppdatering medan appen är öppen | | klart |
 | 22 | Hela tillståndet: husmodellen, ventilkartan, kurvtabellen och alla mätvärden läses in, så att skuggläget räknar från samma läge som Python | `points.py`, `valvemap.py`, `thermal.py`, `model.py` | klart |
 | 23 | Programmet: inställningarna ur miljövariabler och en `main` som kopplar ihop klienten, tjänsten och servern | | klart |
-| 24 | Snabbkurs i Swift och SwiftUI, utifrån Java: typer och optionals, struct mot class, async/await, hur en vy ritas om, URLSession och WebSocket | | |
-| 25 | Appen (du skriver Swiftkoden själv): värmesidan i SodalenApp läser portens REST-API och får liveuppdatering över WebSocket medan den är öppen | | |
+| 24 | Spring Boot: samma skuggprogram, men Spring kopplar ihop delarna. Javalin tas bort när det är grönt | | tester klara |
+| 25 | Snabbkurs i Swift och SwiftUI, utifrån Java: typer och optionals, struct mot class, async/await, hur en vy ritas om, URLSession och WebSocket | | |
+| 26 | Appen (du skriver Swiftkoden själv): värmesidan i SodalenApp läser portens REST-API och får liveuppdatering över WebSocket medan den är öppen | | |
 
 Nästa stegs tester skrivs när du närmar dig det, så de följer Pythonversionen
 som den ser ut då.

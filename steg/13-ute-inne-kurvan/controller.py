@@ -257,6 +257,11 @@ class HeatingController:
             self._burner_lead = float(seconds)
         return getattr(self, "_burner_lead", 1800.0)
 
+    def runtime(self) -> dict:
+        """What the next step depends on and LearnedState does not save, for
+        the shadow cycle (shadow.py)."""
+        return {"starved": self._starved, "burner_lead": self.burner_lead_seconds()}
+
     def step(self, inputs: ControlInputs) -> ControlOutput:
         tuning = self.tuning
         state = self.state

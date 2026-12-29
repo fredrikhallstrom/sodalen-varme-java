@@ -109,6 +109,6 @@ ligger på GitHub.
 
 Öppna sedan `http://127.0.0.1:8090/api/v1/shadow`. Avsluta med Ctrl+C.
 
-Tjänsten `get_shadow_cycle` är inte utlagd i Home Assistant än, så tills vidare
-blir svaret `"status":"unavailable"`. Det är rätt: programmet går, men har
-inget att jämföra med.
+Tjänsten `get_shadow_cycle` är utlagd i Home Assistant sedan 2026-12-29, så
+svaret ska bli `"status":"fresh"`. Samma program går på sodalenservern som
+tjänsten `sodalen-skugga`.
